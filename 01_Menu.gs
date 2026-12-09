@@ -298,6 +298,7 @@ function initializeChild27_(ctx, event, child, state) {
   expenses.getRange('K4:L4').setFontColor('#ffffff');
   expenses.getRange('G4').setFormula('=IF(H1="";"";H1)');
   expenses.getRange('I4').insertCheckboxes();
+  configureExpenseEntry27_(expenses);
   refreshPracticeChoices27_(expenses);
   const defaults = activityConfigForProfileV14_(activityProfileForEventV14_(event));
   const activities = child.getSheetByName('Attività');
@@ -308,6 +309,7 @@ function initializeChild27_(ctx, event, child, state) {
     ]));
     activities.getRange(2, 8, defaults.length, 1).setValues(defaults.map(rule => [rule.note]));
   }
+  configureChildLayout27_(child);
   child.getSheetByName('Documenti').getRange('A2').setDataValidation(
     SpreadsheetApp.newDataValidation().requireValueInList(DOCUMENT_TEMPLATES.map(template => template.label)).build());
   state.snapshot = CAL27.fields.map(h => encodeField27_(event[h]));
@@ -347,12 +349,12 @@ function progress27_(child) {
   const activities = child.getSheetByName('Attività');
   if (!activities || activities.getLastRow() < 2) return 'Apri scheda';
   const objectives = new Map();
-  const rows = activities.getRange(2, 1, activities.getLastRow() - 1, 4).getValues();
-  for (const [goal, task, , done] of rows) {
+  const rows = activities.getRange(2, 1, activities.getLastRow() - 1, 5).getValues();
+  for (const [goal, task, , done, status] of rows) {
     const label = String(goal || '').trim();
     if (!label || !String(task || '').trim()) continue;
     if (!objectives.has(label)) objectives.set(label, []);
-    objectives.get(label).push(done === true ? '☑' : '☐');
+    objectives.get(label).push(({ Fatto: '☑', 'In attesa': '◷', Scaduto: '⚠' })[status] || (done === true ? '☑' : '☐'));
   }
   return [...objectives].map(([label, marks]) => label + ' ' + marks.join(' ')).join('\n') || 'Apri scheda';
 }
@@ -360,6 +362,50 @@ function progress27_(child) {
 function publishLinks27_(ctx, event, child, folder, progress) {
   setLink27_(ctx.sheet.getRange(event._row, ctx.map.CARTELLA), folder.getUrl(), folder.getName());
   setLink27_(ctx.sheet.getRange(event._row, ctx.map.AVANZAMENTO), child.getUrl(), progress);
+}
+
+function configureChildLayout27_(child) {
+  const activities = child.getSheetByName('Attività');
+  const statuses = ['Da fare', 'In attesa', 'Fatto', 'Scaduto'];
+  activities.getRange('E1').setValue('Stato');
+  if (activities.getRange('D1').getDisplayValue() === 'Fatto') {
+    const count = activities.getLastRow() - 1;
+    if (count > 0) {
+      const tasks = activities.getRange(2, 1, count, 5).getValues();
+      activities.getRange(2, 5, count, 1).setValues(tasks.map(([goal, task, , done, status]) => [
+        task ? (done === true ? 'Fatto' : statuses.includes(status) ? status : 'Da fare') : ''
+      ]));
+    }
+    activities.getRange('D:D').clearDataValidations().clearContent();
+    activities.hideColumns(4);
+  }
+  const statusColumn = activities.getRange('E2:E');
+  const existingRule = statusColumn.getCell(1, 1).getDataValidation();
+  if (!existingRule || existingRule.getCriteriaType() !== SpreadsheetApp.DataValidationCriteria.VALUE_IN_LIST ||
+      JSON.stringify(existingRule.getCriteriaValues()[0]) !== JSON.stringify(statuses)) {
+    statusColumn.setDataValidation(SpreadsheetApp.newDataValidation()
+      .requireValueInList(statuses, true).setAllowInvalid(false).build());
+  }
+  const count = activities.getLastRow() - 1;
+  if (count > 0) {
+    const rows = activities.getRange(2, 1, count, 8);
+    const colors = ['#e8f0fe', '#e6f4ea', '#fef7e0', '#fce8e6', '#f3e8fd', '#e0f7fa'];
+    const goals = new Map();
+    const backgrounds = rows.getValues().map(([goal]) => {
+      if (goal && !goals.has(goal)) goals.set(goal, colors[goals.size % colors.length]);
+      return Array(8).fill(goals.get(goal) || null);
+    });
+    rows.setBackgrounds(backgrounds);
+  }
+  child.getSheetByName('Partecipanti').getRange('E2:E').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(['Atleta', 'Tecnico', 'Altro', 'Aggregato'], true)
+      .setAllowInvalid(true).build());
+  configureExpenseEntry27_(child.getSheetByName('Spese'));
+}
+
+function configureExpenseEntry27_(sheet) {
+  sheet.getRange('F4').setNumberFormat('d mmm yyyy');
+  sheet.getRange('B4').setNote('Preventivo: lascia vuoto. Pagamento: scegli una pratica aperta o Nuovo pagamento.');
 }
 
 function practiceRows27_(sheet) {
@@ -386,7 +432,7 @@ function registra27_(child, id) {
   const reference = String(rif || '').trim();
   if ((!quote && type !== 'Pagamento') || typeof amount !== 'number' || amount <= 0 ||
       !String(description).trim() || (!quote && !mode)) throw Error('Controlla tipo, importo, descrizione e modalità.');
-  if (quote && ref !== '') throw Error('Per un nuovo preventivo lascia vuoto il numero pratica.');
+  if (quote && !fresh) throw Error('Per un nuovo preventivo lascia vuoto il numero pratica.');
   if (!quote && amount > 1000 && !reference) throw Error('Inserisci il RIF per il pagamento superiore a 1.000 €.');
   if (date && !(date instanceof Date)) throw Error('Inserisci una data di pagamento valida.');
   const operationCell = sheet.getRange('K4');
@@ -466,6 +512,7 @@ function syncEvent27_(ctx, event, mapping, relocate) {
     if (expenses.getRange('H1').getDisplayValue() !== String(event.IMPEGNO || '')) {
       expenses.getRange('H1').setValue(event.IMPEGNO || '');
     }
+    if (relocate) configureChildLayout27_(child);
     const request = expenses.getRange('I4');
     if (request.getValue() === true) {
       try {
