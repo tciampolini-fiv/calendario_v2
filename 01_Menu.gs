@@ -4,7 +4,7 @@ const CAL27 = Object.freeze({
   costs: 'Calendario spese',
   ledger: '_PAGAMENTI_2027',
   fields: ['DATA INIZIO', 'DATA FINE', 'TIPO', 'CLASSE', 'NOTE EVENTO', "LOCALITA'", 'ZONA',
-    'CIRCOLO', 'TECNICI', 'ALLOGGIO / STRUTTURA', 'IMPEGNO'],
+    'CIRCOLO', 'ALLOGGIO / STRUTTURA', 'IMPEGNO'],
   tabs: ['Attività', 'Spese', 'Pagamenti', 'Partecipanti', 'Documenti'],
   key: 'cal27:event:',
   edits: 'cal27:edits:'
@@ -346,15 +346,15 @@ function syncFields27_(ctx, event, data, state) {
 function progress27_(child) {
   const activities = child.getSheetByName('Attività');
   if (!activities || activities.getLastRow() < 2) return 'Apri scheda';
-  const totals = new Map();
-  activities.getRange(2, 1, activities.getLastRow() - 1, 4).getValues().forEach(([goal, task, due, done]) => {
-    if (!goal || !task) return;
-    const pair = totals.get(goal) || [0, 0];
-    pair[0] += done === true ? 1 : 0;
-    pair[1]++;
-    totals.set(goal, pair);
-  });
-  return [...totals].map(([goal, pair]) => goal + ' ' + pair.join('/')).join('\n') || 'Apri scheda';
+  const objectives = new Map();
+  const rows = activities.getRange(2, 1, activities.getLastRow() - 1, 4).getValues();
+  for (const [goal, task, , done] of rows) {
+    const label = String(goal || '').trim();
+    if (!label || !String(task || '').trim()) continue;
+    if (!objectives.has(label)) objectives.set(label, []);
+    objectives.get(label).push(done === true ? '☑' : '☐');
+  }
+  return [...objectives].map(([label, marks]) => label + ' ' + marks.join(' ')).join('\n') || 'Apri scheda';
 }
 
 function publishLinks27_(ctx, event, child, folder, progress) {
