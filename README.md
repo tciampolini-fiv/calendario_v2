@@ -16,6 +16,8 @@ Il menu di una scheda nuova compare dopo aver aperto il file come editor. I file
 
 ## Utilizzo
 
+In **Avanzamento** ogni obiettivo occupa una riga, con una casella per attività nell’ordine della scheda. Spunta le attività in **Attività**. L’intero riepilogo è un link alla scheda. Inserisci i tecnici in **Partecipanti**.
+
 - Modifica i campi condivisi nella riga del Calendario o in **Dati evento**. La riconciliazione usa la copia precedente e la data di modifica per campo. Se due modifiche confliggono e il timestamp manca o coincide, ha precedenza il Calendario.
 - Da una scheda, il comando di sincronizzazione apre un dialogo con **Esegui ora**. Dal Calendario il comando opera sulla riga selezionata. Il trigger periodico usa l'account che lo ha installato, con un limite di lavoro per esecuzione.
 - **Aggiorna scheda evento e cartella** applica anche rinomina e spostamento. Le modifiche periodiche non spostano cartelle.
@@ -37,7 +39,7 @@ function onEdit(e) {
   if (!e || !e.range || e.range.getSheet().getName() !== 'Dati evento') return;
   if (e.range.getColumn() > 2 || e.range.getLastColumn() < 2) return;
   const from = Math.max(4, e.range.getRow());
-  const to = Math.min(14, e.range.getLastRow());
+  const to = Math.min(e.range.getSheet().getLastRow(), e.range.getLastRow());
   if (from <= to) {
     const now = Date.now();
     e.range.getSheet().getRange(from, 3, to - from + 1).setValues(
