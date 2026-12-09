@@ -1,220 +1,705 @@
+const CAL27 = Object.freeze({
+  data: 'Dati evento',
+  root: '1F3snYli2-YRyw46_kH-z5xHjQX00cfq6',
+  costs: 'Calendario spese',
+  ledger: '_PAGAMENTI_2027',
+  fields: ['DATA INIZIO', 'DATA FINE', 'TIPO', 'CLASSE', 'NOTE EVENTO', "LOCALITA'", 'ZONA',
+    'CIRCOLO', 'TECNICI', 'ALLOGGIO / STRUTTURA', 'IMPEGNO'],
+  tabs: ['Attività', 'Spese', 'Pagamenti', 'Partecipanti', 'Documenti'],
+  key: 'cal27:event:',
+  edits: 'cal27:edits:'
+});
+
 function onOpen() {
-  SpreadsheetApp.getUi()
-    .createMenu('Calendario 2027')
-    .addItem('Crea o apri scheda evento', 'apriScheda27')
+  SpreadsheetApp.getUi().createMenu('Calendario 2027')
+    .addItem('Genera cartella e scheda evento', 'apriScheda27')
+    .addItem('Aggiorna scheda evento e cartella', 'aggiornaScheda27')
+    .addItem('Salva e sincronizza', 'sincronizzaSelezione27')
     .addItem('Genera documento con istruzioni', 'creaDocumento27')
+    .addSeparator()
+    .addItem('Configura modello e sincronizzazione', 'configuraCalendario27')
     .addToUi();
 }
 
-function apriScheda27() {
-  const ss = SpreadsheetApp.getActive();
-  const calendar = ss.getSheetByName('Calendario');
-  const row = calendar.getActiveCell().getRow();
-  if (ss.getActiveSheet() !== calendar && ss.getActiveSheet().getName() !== 'Calendario') {
-    throw Error('Seleziona un evento nel calendario');
+function configuraCalendario27() {
+  const ui = SpreadsheetApp.getUi();
+  const response = ui.prompt('Modello Scheda evento', 'Incolla il link al file modello con lo script della scheda già salvato.', ui.ButtonSet.OK_CANCEL);
+  if (response.getSelectedButton() !== ui.Button.OK) return;
+  const id = extractDriveId_(response.getResponseText());
+  if (!id || id === APP.SPREADSHEET_ID) throw Error('Indica un file modello separato dal Calendario.');
+  SpreadsheetApp.openById(id);
+  const url = ScriptApp.getService().getUrl();
+  if (!url || !url.endsWith('/exec')) throw Error('Distribuisci prima il Calendario come app web.');
+  const props = PropertiesService.getScriptProperties();
+  props.setProperties({ 'cal27:template': id, 'cal27:web': url });
+  if (!ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'timerCalendario27')) {
+    ScriptApp.newTrigger('timerCalendario27').timeBased().everyMinutes(5).create();
   }
-  if (row < 2 || !calendar.getRange(row, 2).getValue()) {
-    throw Error('Seleziona una riga con data');
-  }
+  ui.alert('Modello configurato e sincronizzazione periodica attiva.');
+}
 
-  const lock = LockService.getDocumentLock();
-  lock.waitLock(10000);
+function withCalendarLock27_(work) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
   try {
-    const cell = calendar.getRange(row, 1);
-    if (!cell.getValue()) cell.setValue('E27-' + Utilities.getUuid().slice(0, 8));
-    const id = cell.getDisplayValue();
-    const tab = kind => ss.getSheetByName(id + ' · ' + kind);
-    const ref = kind => "'" + tab(kind).getName() + "'!";
-
-    for (const kind of ['Spese', 'Attività', 'Partecipanti', 'Documenti']) {
-      if (tab(kind)) continue;
-      const sheet = ss.insertSheet(id + ' · ' + kind, {
-        template: ss.getSheetByName('Modello · ' + kind)
-      });
-      if (kind === 'Spese') {
-        sheet.getRange('K1').setValue(id);
-        sheet.getRange('H1').setFormula('=INDEX(Calendario!M:M;MATCH(K1;Calendario!A:A;0))');
-        sheet.getRange('D8:I8').clearContent();
-      }
-      if (kind === 'Attività') {
-        const profile = activityProfileForEventV14_({ TIPO: calendar.getRange(row, 5).getValue() });
-        const rules = activityConfigForProfileV14_(profile);
-        if (rules.length) {
-          sheet.getRange(2, 1, rules.length, 2).setValues(rules.map(rule => [rule.objectiveName, rule.task]));
-        }
-        sheet.getRange('H2:H').setDataValidation(
-          SpreadsheetApp.newDataValidation().requireValueInList(['Pagamento', 'Fattura']).build()
-        );
-      }
-      if (kind === 'Documenti') {
-        sheet.getRange('A2').setDataValidation(
-          SpreadsheetApp.newDataValidation().requireValueInList(DOCUMENT_TEMPLATES.map(template => template.label)).build()
-        );
-      }
-    }
-
-    const activities = ref('Attività');
-    const expenses = ref('Spese');
-    calendar.getRange(row, 14).setFormula(
-      '=HYPERLINK("#gid=' + tab('Attività').getSheetId() +
-      '";IFERROR(TEXTJOIN(CHAR(10);TRUE;MAP(UNIQUE(FILTER(' + activities + 'A2:A;' +
-      activities + 'A2:A<>""));LAMBDA(o;o&" "&COUNTIFS(' + activities + 'A2:A;o;' +
-      activities + 'D2:D;TRUE)&"/"&COUNTIF(' + activities + 'A2:A;o))));"Apri scheda"))'
-    ).setWrap(true);
-    calendar.getRange(row, 15).setFormula(
-      '="Pagato "&TEXT(' + expenses + 'B1;"0.00 €")&CHAR(10)&"Da pagare "&TEXT(' +
-      expenses + 'D1;"0.00 €")&CHAR(10)&"Totale "&TEXT(' + expenses + 'F1;"0.00 €")'
-    ).setWrap(true);
-    ss.setActiveSheet(tab('Attività'));
+    const result = work();
+    SpreadsheetApp.flush();
+    return result;
   } finally {
     lock.releaseLock();
   }
 }
 
-function creaDocumento27() {
-  const ss = SpreadsheetApp.getActive();
-  const sheet = ss.getActiveSheet();
-  const [id, kind] = sheet.getName().split(' · ');
-  if (kind !== 'Documenti' || id === 'Modello') throw Error('Apri Documenti dell’evento');
+function state27_(id) {
+  return JSON.parse(PropertiesService.getScriptProperties().getProperty(CAL27.key + id) || '{}');
+}
 
-  const spec = DOCUMENT_TEMPLATES.find(template => template.label === sheet.getRange('A2').getValue());
-  if (!spec) throw Error('Scegli il modello in A2');
+function saveState27_(id, state) {
+  PropertiesService.getScriptProperties().setProperty(CAL27.key + id, JSON.stringify(state));
+}
 
-  const event = findCalendarEventById_(id).event;
-  const replacements = buildEventDocumentReplacements_(id, event, spec.key);
-  const participants = ss.getSheetByName(id + ' · Partecipanti').getDataRange().getDisplayValues().slice(1);
-  const athletes = participants.filter(row => (row[0] || row[1]) && (!row[4] || normalize_(row[4]) === 'ATLETA'));
-  replacements['lista atleti'] = athletes.map(row => [row[0], row[1], row[3]].filter(Boolean).join(' ')).join('\n');
-  replacements['numero atleti'] = String(athletes.length);
-  if (spec.key === 'OSPITALITA') replacements.N = String(athletes.length);
+function calendarContext27_() {
+  const sheet = sh_(APP.SHEETS.CALENDAR);
+  const values = sheet.getDataRange().getValues();
+  const map = {};
+  values[0].forEach((value, i) => { if (value) map[String(value).trim()] = i + 1; });
+  return { sheet, map, values };
+}
 
-  const note = sheet.getRange('B2').getDisplayValue().trim();
-  replacements.istruzioni = note;
-  const folder = getOrCreateFolderByNameV2_(DriveApp.getFolderById('1F3snYli2-YRyw46_kH-z5xHjQX00cfq6'), id);
-  const name = uniqueDocumentName_(folder, buildGeneratedDocumentName_(spec.key, event, replacements));
-  const file = DriveApp.getFileById(spec.id).makeCopy(name, folder);
-  fillGoogleDocPlaceholdersV2_(file.getId(), replacements);
+function calendarEvent27_(ctx, row, assignId) {
+  const values = ctx.values[row - 1];
+  if (!values || row < 2 || !(values[ctx.map['DATA INIZIO'] - 1] instanceof Date)) return null;
+  const event = { _row: row };
+  Object.keys(ctx.map).forEach(header => { event[header] = values[ctx.map[header] - 1]; });
+  if (assignId && !event['ID EVENTO']) {
+    event['ID EVENTO'] = 'E27-' + Utilities.getUuid();
+    ctx.sheet.getRange(row, ctx.map['ID EVENTO']).setValue(event['ID EVENTO']);
+    values[ctx.map['ID EVENTO'] - 1] = event['ID EVENTO'];
+  }
+  return event;
+}
 
-  const doc = DocumentApp.openById(file.getId());
-  if (note && !doc.getBody().getText().includes(note)) doc.getBody().appendParagraph(note);
-  doc.saveAndClose();
+function calendarEvents27_(ctx, assignId) {
+  const events = new Map();
+  for (let row = 2; row <= ctx.values.length; row++) {
+    const event = calendarEvent27_(ctx, row, assignId);
+    if (!event || !event['ID EVENTO']) continue;
+    const id = String(event['ID EVENTO']);
+    if (events.has(id)) throw Error('ID evento duplicato nel Calendario: ' + id);
+    events.set(id, event);
+  }
+  return events;
+}
 
-  sheet.appendRow([file.getName(), new Date(), file.getUrl()]);
-  registerGeneratedDocument_(id, spec, file, file.getName());
+function selectedCalendar27_(ctx) {
+  const active = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  if (active.getName() !== APP.SHEETS.CALENDAR) throw Error('Seleziona una riga di Calendario.');
+  const event = calendarEvent27_(ctx, active.getActiveRange().getRow(), true);
+  if (!event) throw Error('Seleziona un evento con data di inizio.');
+  return event;
 }
 
 function onEdit(e) {
-  if (!e || !e.range) return;
+  if (!e || !e.range || e.range.getSheet().getName() !== APP.SHEETS.CALENDAR) return;
   const sheet = e.range.getSheet();
-  const [id, kind] = sheet.getName().split(' · ');
-  if (id === 'Calendario') return calendarEdit27(e);
-  if (id === 'Modello' || !['Spese', 'Attività'].includes(kind)) return;
-
-  const ss = e.source;
-  const expenses = ss.getSheetByName(id + ' · Spese');
-  if (!expenses) return;
-  if (kind === 'Spese' && e.range.getA1Notation() === 'H4' && e.value === 'TRUE') {
-    registra27(ss, expenses, id);
-  }
-
-  const tasks = ss.getSheetByName(id + ' · Attività');
-  if (!tasks) return;
-  SpreadsheetApp.flush();
-  const practices = expenses.getRange(8, 1, Math.max(1, expenses.getLastRow() - 7), 9).getValues();
-  tasks.getDataRange().getValues().slice(1).forEach((task, index) => {
-    const type = normalize_(task[7]);
-    if (!task[6] || !['PAGAMENTO', 'FATTURA'].includes(type)) return;
-    const practice = practices.find(row => String(row[0]) === String(task[6]));
-    const done = !!practice && (type === 'FATTURA' ? practice[7] === true : practice[3] > 0 && practice[4] === 0);
-    if (task[3] !== done) tasks.getRange(index + 2, 4).setValue(done);
-  });
-}
-
-function registra27(ss, expenses, id) {
-  const lock = LockService.getDocumentLock();
-  lock.waitLock(10000);
-  try {
-    const [type, reference, amount, description, mode, date, commitment, ready] = expenses.getRange('A4:H4').getValues()[0];
-    if (!ready) return;
-    const quote = type === 'Preventivo';
-    if ((!quote && type !== 'Pagamento') || typeof amount !== 'number' || amount <= 0 ||
-        !String(description).trim() || (!quote && !mode)) {
-      throw Error('Controlla tipo, importo, descrizione e modalità.');
-    }
-
-    const rows = expenses.getRange(8, 1, Math.max(1, expenses.getLastRow() - 7), 1)
-      .getValues().flat().filter(String).map(Number);
-    if (quote && reference !== '') throw Error('Lascia libero il numero per un nuovo preventivo.');
-    if (reference !== '' && !rows.includes(Number(reference))) throw Error('Numero pratica inesistente.');
-    const number = reference === '' ? Math.max(0, ...rows) + 1 : Number(reference);
-
-    if (reference === '') {
-      const row = rows.length ? expenses.getLastRow() + 1 : 8;
-      ss.getSheetByName('Modello · Spese').getRange('D8:I8').copyTo(expenses.getRange(row, 4, 1, 6));
-      expenses.getRange(row, 1, 1, 3).setValues([[number, description, quote ? amount : '']]);
-      expenses.getRange(row, 8).insertCheckboxes();
-      expenses.getRange('B4').setDataValidation(
-        SpreadsheetApp.newDataValidation().requireValueInList(rows.concat(number).map(String), true).build()
-      );
-    }
-    if (!quote) {
-      ss.getSheetByName('_PAGAMENTI_2027').appendRow([id, number, amount, mode, description, date || new Date(), commitment]);
-    }
-
-    expenses.getRange('A4:F4').clearContent();
-    expenses.getRange('G4').setFormula('=H1');
-    ss.toast('Registrata pratica n. ' + number);
-  } catch (error) {
-    ss.toast(error.message);
-  } finally {
-    expenses.getRange('H4').uncheck();
-    lock.releaseLock();
-  }
-}
-
-function calendarEdit27(e) {
-  if (!e || !e.range) return;
-  const sheet = e.range.getSheet();
-  if (sheet.getName() !== APP.SHEETS.CALENDAR || e.range.getRow() < 2) return;
   const map = headerMap_(sheet);
-  const editedCol = e.range.getColumn();
-  const row = e.range.getRow();
+  const fields = CAL27.fields.filter(h => map[h] >= e.range.getColumn() && map[h] <= e.range.getLastColumn());
+  if (!fields.length) return;
+  const row = Math.max(2, e.range.getRow());
+  const count = e.range.getLastRow() - row + 1;
+  if (count < 1) return;
+  const when = Date.now();
+  const props = PropertiesService.getScriptProperties();
+  const updates = {};
+  sheet.getRange(row, map['ID EVENTO'], count, 1).getValues().forEach(([id]) => {
+    if (!id) return;
+    const key = CAL27.edits + id;
+    const stamps = JSON.parse(props.getProperty(key) || '{}');
+    fields.forEach(h => { stamps[h] = when; });
+    updates[key] = JSON.stringify(stamps);
+  });
+  if (Object.keys(updates).length) props.setProperties(updates);
+}
 
-  const autoGrowCols = [
-    map[APP.CALENDAR_HEADERS.EVENT],
-    map[APP.CALENDAR_HEADERS.NOTES]
-  ].filter(Boolean);
-  if (autoGrowCols.includes(editedCol)) {
-    e.range.setWrap(true).setVerticalAlignment('top');
-    sheet.autoResizeRows(row, e.range.getNumRows());
-    return;
+function commitmentFromRows27_(rows, type, cls) {
+  const t = normalize_(type);
+  const c = normalize_(cls);
+  const aliases = [t];
+  if (t === 'STAGE') aliases.push('ALLENAMENTO');
+  if (t.startsWith('REGATA INT.')) aliases.push('REGATA');
+  for (const alias of aliases) {
+    const candidates = rows.filter(r => normalize_(r[0]) === alias);
+    const exact = candidates.find(r => c && normalize_(r[1]) === c);
+    const wildcard = candidates.find(r => ['', '*', 'TUTTE'].includes(normalize_(r[1])));
+    if (exact || wildcard) return String((exact || wildcard)[2] || '').trim();
   }
-
-  if (editedCol !== map[APP.CALENDAR_HEADERS.TYPE] && editedCol !== map[APP.CALENDAR_HEADERS.CLASS]) return;
-
-  const commitmentCell = sheet.getRange(row, map[APP.CALENDAR_HEADERS.COMMITMENT]);
-  if (String(commitmentCell.getDisplayValue() || '').trim()) return;
-
-  const type = normalize_(sheet.getRange(row, map[APP.CALENDAR_HEADERS.TYPE]).getDisplayValue());
-  const cls = normalize_(sheet.getRange(row, map[APP.CALENDAR_HEADERS.CLASS]).getDisplayValue());
-  if (!type || !cls) return;
-
-  const code = resolveCommitmentCode_(type, cls);
-  if (code) commitmentCell.setNumberFormat('@').setValue(String(code));
+  return '';
 }
 
 function resolveCommitmentCode_(type, cls) {
-  const rows = sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues();
-  const typeAliases = [normalize_(type)];
-  if (typeAliases[0].indexOf('REGATA INT.') === 0) typeAliases.push('REGATA');
-  if (typeAliases[0] === 'STAGE') typeAliases.push('ALLENAMENTO');
+  return commitmentFromRows27_(sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues().slice(1), type, cls);
+}
 
-  for (let i = 1; i < rows.length; i++) {
-    const rType = normalize_(rows[i][0]);
-    const rClass = normalize_(rows[i][1]);
-    const code = String(rows[i][2] || '').trim();
-    if (!code) continue;
-    if (typeAliases.includes(rType) && (rClass === cls || rClass === '*' || !rClass)) return code;
+function calendarImp27_(ctx, event, state, mapping) {
+  const current = String(event.IMPEGNO || '').trim();
+  const suggested = commitmentFromRows27_(mapping, event.TIPO, event.CLASSE);
+  const previous = state.autoImp || '';
+  if (!current || current === previous) {
+    state.autoImp = suggested;
+    if (current !== suggested) {
+      ctx.sheet.getRange(event._row, ctx.map.IMPEGNO).setNumberFormat('@').setValue(suggested);
+      event.IMPEGNO = suggested;
+    }
   }
-  return '';
+}
+
+function parentFolder27_(event) {
+  const destination = resolveWorkFolderDestination_(event);
+  const root = DriveApp.getFolderById(CAL27.root);
+  const names = {
+    [EVENT_DRIVE.TRAINING_RACES]: 'Allenamenti e regate',
+    [EVENT_DRIVE.TESTS]: 'Test fisici',
+    [EVENT_DRIVE.MISSIONS]: 'Riunioni e missioni',
+    [EVENT_DRIVE.FOIL_ACADEMY]: 'Foil Academy'
+  };
+  const branch = names[destination.folderId];
+  const parent = branch ? getOrCreateFolderByNameV2_(root, branch) : root;
+  return destination.classSubfolder
+    ? getOrCreateFolderByNameV2_(parent, destination.classSubfolder) : parent;
+}
+
+function singleMatch27_(iterator, label) {
+  if (!iterator.hasNext()) return null;
+  const match = iterator.next();
+  if (iterator.hasNext()) throw Error('Trovate più corrispondenze per ' + label + '. Collega manualmente quella corretta.');
+  return match;
+}
+
+function linkFromCell27_(range) {
+  const rich = range.getRichTextValue();
+  return (rich && rich.getLinkUrl()) || range.getFormula() || range.getDisplayValue();
+}
+
+function resourceId27_(value, kind) {
+  const pattern = kind === 'folder' ? /\/folders\/([-\w]+)/ : /\/spreadsheets\/d\/([-\w]+)/;
+  const found = String(value || '').match(pattern);
+  return found ? found[1] : '';
+}
+
+function setLink27_(range, url, label) {
+  if (range.getDisplayValue() === label && linkFromCell27_(range) === url) return;
+  range.setRichTextValue(SpreadsheetApp.newRichTextValue().setText(label).setLinkUrl(url).build()).setWrap(true);
+}
+
+function namedFolder27_(event) {
+  const name = buildEventFolderName_(event);
+  const title = String(event['NOTE EVENTO'] || '').trim();
+  return (title ? title + ' - ' + name : name).slice(0, 170);
+}
+
+function apriScheda27() {
+  const url = withCalendarLock27_(() => {
+    const ctx = calendarContext27_();
+    const event = selectedCalendar27_(ctx);
+    calendarEvents27_(ctx, false);
+    const id = String(event['ID EVENTO']);
+    const state = state27_(id);
+    const folderId = state.folderId || resourceId27_(linkFromCell27_(ctx.sheet.getRange(event._row, ctx.map.CARTELLA)), 'folder');
+    const childId = state.childId || resourceId27_(linkFromCell27_(ctx.sheet.getRange(event._row, ctx.map.AVANZAMENTO)), 'sheet');
+    const name = namedFolder27_(event);
+    const templateId = PropertiesService.getScriptProperties().getProperty('cal27:template');
+    let knownChild = childId ? SpreadsheetApp.openById(childId) : null;
+    let folder;
+    if (folderId) {
+      folder = DriveApp.getFolderById(folderId);
+    } else if (knownChild) {
+      folder = singleMatch27_(DriveApp.getFileById(childId).getParents(), 'la cartella della scheda collegata');
+      if (!folder) throw Error('Collega la cartella già esistente nella colonna Cartella.');
+    } else {
+      const parent = parentFolder27_(event);
+      folder = singleMatch27_(parent.getFoldersByName(name), name);
+      if (!folder && name !== buildEventFolderName_(event)) {
+        folder = singleMatch27_(parent.getFoldersByName(buildEventFolderName_(event)), buildEventFolderName_(event));
+      }
+      if (!folder && !templateId) throw Error('Configura prima il modello Scheda evento.');
+      if (!folder) folder = parent.createFolder(name);
+    }
+    state.folderId = folder.getId();
+    saveState27_(id, state);
+
+    const childName = buildEventSheetName_(event);
+    if (!knownChild) {
+      const match = singleMatch27_(folder.getFilesByName(childName), childName);
+      if (match) knownChild = SpreadsheetApp.openById(match.getId());
+    }
+    if (knownChild && !state.initializing) {
+      const data = knownChild.getSheetByName(CAL27.data);
+      const oldMeta = knownChild.getSheetByName('_META');
+      const stored = data ? data.getRange('B1').getDisplayValue() : oldMeta && readMetaValue_(oldMeta, 'EVENT_ID');
+      if (stored && String(stored) !== id) throw Error('La scheda collegata appartiene a un altro evento.');
+    }
+    if (!knownChild) {
+      if (!templateId) throw Error('Configura il modello Scheda evento dal menu Calendario 2027.');
+      const file = DriveApp.getFileById(templateId).makeCopy(childName, folder);
+      state.childId = file.getId();
+      state.initializing = true;
+      saveState27_(id, state);
+      knownChild = SpreadsheetApp.openById(file.getId());
+    }
+    state.childId = knownChild.getId();
+    if (state.initializing) {
+      initializeChild27_(ctx, event, knownChild, state);
+      delete state.initializing;
+    }
+    saveState27_(id, state);
+    publishLinks27_(ctx, event, knownChild, folder, progress27_(knownChild));
+    return knownChild.getUrl();
+  });
+  SpreadsheetApp.getUi().showModalDialog(HtmlService.createHtmlOutput(
+    '<p><a target="_blank" rel="noopener" href="' + url + '">Apri la Scheda evento</a></p>'), 'Scheda evento');
+}
+
+function initializeChild27_(ctx, event, child, state) {
+  const master = ctx.sheet.getParent();
+  child.setSpreadsheetLocale(master.getSpreadsheetLocale());
+  child.setSpreadsheetTimeZone(APP.TZ);
+  let data = child.getSheetByName(CAL27.data);
+  if (!data) {
+    const existing = child.getSheets();
+    data = existing.length === 1 && existing[0].getLastRow() === 0
+      ? existing[0].setName(CAL27.data) : child.insertSheet(CAL27.data);
+  }
+  const id = String(event['ID EVENTO']);
+  const url = PropertiesService.getScriptProperties().getProperty('cal27:web') || '';
+  data.getRange('A1:B2').setValues([['ID evento', id], ['Sincronizzazione', url]]);
+  data.getRange('A3:C3').setValues([['Campo', 'Valore', 'Ultima modifica']]).setFontWeight('bold');
+  data.getRange(4, 1, CAL27.fields.length, 3).setValues(CAL27.fields.map(h => [h, event[h] ?? '', '']));
+  data.getRange('B4:B5').setNumberFormat('dd/mm/yyyy');
+  data.getRange(4 + CAL27.fields.indexOf('IMPEGNO'), 2).setNumberFormat('@');
+  data.hideColumns(3);
+  data.setColumnWidth(1, 200);
+  data.setColumnWidth(2, 370);
+  data.setFrozenRows(3);
+
+  for (const name of CAL27.tabs) {
+    const target = name === 'Pagamenti' ? CAL27.ledger : name;
+    if (!child.getSheetByName(target)) master.getSheetByName('Modello · ' + name).copyTo(child).setName(target);
+  }
+  const ledger = child.getSheetByName(CAL27.ledger);
+  ledger.getRange('A1:I1').setValues([['Evento', 'Pratica', 'Importo', 'Modalità', 'Descrizione', 'Data', 'IMP', 'RIF', 'ID operazione']]);
+  ledger.hideSheet();
+  const expenses = child.getSheetByName('Spese');
+  expenses.getRange('K1').setValue(id);
+  expenses.getRange('H1').setNumberFormat('@').setValue(event.IMPEGNO || '');
+  const formulas = master.getSheetByName('Modello · Spese').getRange('D8:I8').getFormulas()[0];
+  expenses.getRange('D8:I8').setValues([formulas.map((formula, i) => formula || (i === 4 ? false : ''))]);
+  expenses.getRange('J7').setValue('IMP pratica');
+  expenses.getRange('H4').setNumberFormat('@');
+  expenses.getRange('K4:L4').setFontColor('#ffffff');
+  expenses.getRange('G4').setFormula('=IF(H1="";"";H1)');
+  expenses.getRange('I4').insertCheckboxes();
+  refreshPracticeChoices27_(expenses);
+  const defaults = activityConfigForProfileV14_(activityProfileForEventV14_(event));
+  const activities = child.getSheetByName('Attività');
+  const labels = { 'Vitto-Alloggio': 'Hotel / Vitto e alloggio', 'Viaggio tecnico': 'Viaggi' };
+  if (defaults.length) {
+    activities.getRange(2, 1, defaults.length, 3).setValues(defaults.map(rule => [
+      labels[rule.objectiveName] || rule.objectiveName, rule.task, activityTaskDueV14_(event, rule.dueMode, rule.offset)
+    ]));
+    activities.getRange(2, 8, defaults.length, 1).setValues(defaults.map(rule => [rule.note]));
+  }
+  child.getSheetByName('Documenti').getRange('A2').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(DOCUMENT_TEMPLATES.map(template => template.label)).build());
+  state.snapshot = CAL27.fields.map(h => encodeField27_(event[h]));
+}
+
+function encodeField27_(value) {
+  return value instanceof Date ? value.getTime() : value ?? '';
+}
+
+function reconcileField27_(calendar, child, previous, calendarStamp, childStamp) {
+  if (calendar === child || child === previous) return 'calendar';
+  if (calendar === previous) return 'child';
+  return Number(childStamp || 0) > Number(calendarStamp || 0) ? 'child' : 'calendar';
+}
+
+function syncFields27_(ctx, event, data, state) {
+  const id = String(event['ID EVENTO']);
+  if (data.getRange('B1').getDisplayValue() !== id) throw Error('ID della scheda diverso dall’evento.');
+  const rows = data.getRange(4, 1, CAL27.fields.length, 3).getValues();
+  const stamps = JSON.parse(PropertiesService.getScriptProperties().getProperty(CAL27.edits + id) || '{}');
+  state.snapshot = CAL27.fields.map((h, i) => {
+    const local = encodeField27_(event[h]);
+    const remote = encodeField27_(rows[i][1]);
+    if (rows[i][0] !== h) throw Error('La struttura di Dati evento è stata modificata.');
+    if (local === remote) return local;
+    if (state.snapshot && reconcileField27_(local, remote, state.snapshot[i], stamps[h], rows[i][2]) === 'child') {
+      ctx.sheet.getRange(event._row, ctx.map[h]).setValue(rows[i][1]);
+      event[h] = rows[i][1];
+      return remote;
+    }
+    data.getRange(4 + i, 2).setValue(event[h] ?? '');
+    return local;
+  });
+}
+
+function progress27_(child) {
+  const activities = child.getSheetByName('Attività');
+  if (!activities || activities.getLastRow() < 2) return 'Apri scheda';
+  const totals = new Map();
+  activities.getRange(2, 1, activities.getLastRow() - 1, 4).getValues().forEach(([goal, task, due, done]) => {
+    if (!goal || !task) return;
+    const pair = totals.get(goal) || [0, 0];
+    pair[0] += done === true ? 1 : 0;
+    pair[1]++;
+    totals.set(goal, pair);
+  });
+  return [...totals].map(([goal, pair]) => goal + ' ' + pair.join('/')).join('\n') || 'Apri scheda';
+}
+
+function publishLinks27_(ctx, event, child, folder, progress) {
+  setLink27_(ctx.sheet.getRange(event._row, ctx.map.CARTELLA), folder.getUrl(), folder.getName());
+  setLink27_(ctx.sheet.getRange(event._row, ctx.map.AVANZAMENTO), child.getUrl(), progress);
+}
+
+function practiceRows27_(sheet) {
+  if (sheet.getLastRow() < 8) return [];
+  return sheet.getRange(8, 1, sheet.getLastRow() - 7, 10).getValues();
+}
+
+function refreshPracticeChoices27_(sheet) {
+  const choices = ['Nuovo pagamento', ...practiceRows27_(sheet)
+    .filter(r => r[0] && Number(r[4]) > 0).map(r => String(r[0]))];
+  sheet.getRange('B4').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(choices, true).setAllowInvalid(false).build());
+}
+
+function registra27_(child, id) {
+  const sheet = child.getSheetByName('Spese');
+  const ledger = child.getSheetByName(CAL27.ledger);
+  const [type, ref, amount, description, mode, date, commitment, rif, ready] = sheet.getRange('A4:I4').getValues()[0];
+  if (!ready) return;
+  const quote = type === 'Preventivo';
+  const fresh = ref === '' || ref === 'Nuovo pagamento';
+  const rows = practiceRows27_(sheet);
+  const existing = rows.find(r => String(r[0]) === String(ref));
+  const reference = String(rif || '').trim();
+  if ((!quote && type !== 'Pagamento') || typeof amount !== 'number' || amount <= 0 ||
+      !String(description).trim() || (!quote && !mode)) throw Error('Controlla tipo, importo, descrizione e modalità.');
+  if (quote && ref !== '') throw Error('Per un nuovo preventivo lascia vuoto il numero pratica.');
+  if (!quote && amount > 1000 && !reference) throw Error('Inserisci il RIF per il pagamento superiore a 1.000 €.');
+  if (date && !(date instanceof Date)) throw Error('Inserisci una data di pagamento valida.');
+  const operationCell = sheet.getRange('K4');
+  const operation = operationCell.getDisplayValue() || Utilities.getUuid();
+  const previous = ledger.getDataRange().getValues().slice(1).find(r => r[8] === operation);
+  const pendingCell = sheet.getRange('L4');
+  const pending = Number(pendingCell.getValue());
+  if (!previous && !fresh && (!existing || Number(existing[4]) <= 0)) throw Error('Seleziona un preventivo ancora da saldare.');
+  const num = previous ? previous[1] : fresh
+    ? pending || Math.max(0, ...rows.map(r => Number(r[0]) || 0)) + 1
+    : Number(ref);
+  operationCell.setValue(operation);
+  pendingCell.setValue(num);
+  const imp = String(commitment || '').trim();
+  if (fresh && !rows.some(r => Number(r[0]) === num)) {
+    const lastPractice = rows.reduce((last, entry, i) => entry[0] ? i + 8 : last, 7);
+    const row = lastPractice + 1;
+    if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 100);
+    // The local first practice row carries the template formulas and relative references.
+    if (row !== 8) sheet.getRange('D8:I8').copyTo(sheet.getRange(row, 4, 1, 6));
+    sheet.getRange(row, 1, 1, 3).setValues([[num, description, quote ? amount : '']]);
+    sheet.getRange(row, 8).insertCheckboxes();
+    sheet.getRange(row, 10).setNumberFormat('@').setValue(imp);
+  }
+  if (!quote && !previous) {
+    ledger.getRange(ledger.getLastRow() + 1, 7, 1, 2).setNumberFormat('@');
+    ledger.appendRow([id, num, amount, mode, description, date || new Date(), imp, reference, operation]);
+  }
+  sheet.getRange('I4').uncheck();
+  sheet.getRange('A4:F4').clearContent();
+  sheet.getRange('H4').clearContent();
+  sheet.getRange('G4').setFormula('=IF(H1="";"";H1)');
+  sheet.getRange('K4:L4').clearContent();
+  SpreadsheetApp.flush();
+  refreshPracticeChoices27_(sheet);
+}
+
+function expensesSummary27_(child) {
+  const expenses = child.getSheetByName('Spese');
+  const ledger = child.getSheetByName(CAL27.ledger);
+  const totals = Object.create(null);
+  function amounts(imp) {
+    const key = String(imp || '').trim();
+    if (!totals[key]) totals[key] = [0, 0];
+    return totals[key];
+  }
+  if (!expenses || !ledger) return null;
+  ledger.getDataRange().getValues().slice(1).forEach(r => {
+    if (r[8] && r[0]) amounts(r[6])[0] += Number(r[2]) || 0;
+  });
+  practiceRows27_(expenses).forEach(r => {
+    if (r[0] && Number(r[4]) > 0) amounts(r[9])[1] += Number(r[4]);
+  });
+  return totals;
+}
+
+function syncEvent27_(ctx, event, mapping, relocate) {
+  const id = String(event['ID EVENTO']);
+  const state = state27_(id);
+  if (!state.childId || state.initializing) {
+    calendarImp27_(ctx, event, state, mapping);
+    if (state.autoImp !== undefined) saveState27_(id, state);
+    return;
+  }
+  const child = SpreadsheetApp.openById(state.childId);
+  const folder = DriveApp.getFolderById(state.folderId);
+  const data = child.getSheetByName(CAL27.data);
+  const expenses = child.getSheetByName('Spese');
+  if (data) syncFields27_(ctx, event, data, state);
+  calendarImp27_(ctx, event, state, mapping);
+  if (data) {
+    const impRow = 4 + CAL27.fields.indexOf('IMPEGNO');
+    if (data.getRange(impRow, 2).getDisplayValue() !== String(event.IMPEGNO || '')) {
+      data.getRange(impRow, 2).setValue(event.IMPEGNO || '');
+    }
+    state.snapshot[CAL27.fields.indexOf('IMPEGNO')] = encodeField27_(event.IMPEGNO);
+    if (expenses.getRange('H1').getDisplayValue() !== String(event.IMPEGNO || '')) {
+      expenses.getRange('H1').setValue(event.IMPEGNO || '');
+    }
+    const request = expenses.getRange('I4');
+    if (request.getValue() === true) {
+      try {
+        registra27_(child, id);
+        request.clearNote();
+      } catch (error) {
+        request.uncheck().setNote(error.message);
+        throw error;
+      }
+    }
+    SpreadsheetApp.flush();
+    state.costs = expensesSummary27_(child);
+  }
+  if (relocate) {
+    const parent = parentFolder27_(event);
+    const parents = folder.getParents();
+    if (!parents.hasNext() || parents.next().getId() !== parent.getId()) folder.moveTo(parent);
+    const updatedName = namedFolder27_(event);
+    if (folder.getName() !== updatedName) folder.setName(updatedName);
+    const file = DriveApp.getFileById(child.getId());
+    const name = buildEventSheetName_(event);
+    if (file.getName() !== name) file.setName(name);
+  }
+  saveState27_(id, state);
+  const progress = progress27_(child);
+  publishLinks27_(ctx, event, child, folder, progress);
+  if (ctx.map.SPESE && state.costs) {
+    const [paid, due] = Object.values(state.costs).reduce(([p, d], [x, y]) => [p + x, d + y], [0, 0]);
+    const cell = ctx.sheet.getRange(event._row, ctx.map.SPESE);
+    const text = 'Pagato € ' + paid.toFixed(2) + '\nDa pagare € ' + due.toFixed(2);
+    if (cell.getDisplayValue() !== text) cell.setValue(text).setWrap(true);
+  }
+}
+
+function equalsRows27_(first, second) {
+  return JSON.stringify(first) === JSON.stringify(second);
+}
+
+function syncCosts27_(ctx, events) {
+  const sheet = ctx.sheet.getParent().getSheetByName(CAL27.costs);
+  if (!sheet) throw Error('Foglio Calendario spese mancante.');
+  const count = sheet.getLastRow() - 1;
+  const old = count ? sheet.getRange(2, 1, count, 14).getValues() : [];
+  const indexed = new Map();
+  old.forEach((row, i) => {
+    if (!row[0]) return;
+    const key = JSON.stringify([String(row[0]), String(row[6] || '')]);
+    if (indexed.has(key)) throw Error('Riga duplicata nel Calendario spese: ' + key);
+    indexed.set(key, { row, at: i });
+  });
+  const result = old.map(row => row.slice());
+  for (const [id, event] of events) {
+    const state = state27_(id);
+    const imp = String(event.IMPEGNO || '').trim();
+    const previousRows = old.filter(r => String(r[0]) === id && r[7] !== '' && r[7] != null);
+    const keys = new Set([imp, ...Object.keys(state.costs || {}), ...previousRows.map(r => String(r[6] || ''))]);
+    for (const key of keys) {
+      const match = indexed.get(JSON.stringify([id, key]));
+      const initial = match ? match.row[7] : '';
+      const [paid, due] = state.costs?.[key] || (state.costs ? [0, 0] : ['', '']);
+      const forecast = paid === '' ? '' : Math.round((paid + due) * 100) / 100;
+      const variance = initial === '' || forecast === '' ? '' : Math.round((forecast - Number(initial)) * 100) / 100;
+      const row = [id, event['NOTE EVENTO'] || '', event['DATA INIZIO'], event['DATA FINE'] || '',
+        event.TIPO || '', event.CLASSE || '', key, initial, forecast, paid, due, variance,
+        state.childId ? 'https://docs.google.com/spreadsheets/d/' + state.childId + '/edit' : '', 'Attivo'];
+      if (match) result[match.at] = row;
+      else result.push(row);
+    }
+  }
+  old.forEach((row, i) => {
+    if (!row[0]) return;
+    const id = String(row[0]);
+    const event = events.get(id);
+    if (!event) {
+      if (row.slice(7, 11).some(value => Number(value) !== 0 || (value !== '' && !Number.isFinite(Number(value))))) {
+        result[i][13] = 'Annullato';
+      } else {
+        result[i] = Array(14).fill('');
+      }
+    } else if (String(row[6] || '') !== String(event.IMPEGNO || '') &&
+        row[7] === '' && !Object.prototype.hasOwnProperty.call(state27_(id).costs || {}, String(row[6] || ''))) {
+      result[i] = Array(14).fill('');
+    }
+  });
+  if (!result.length) return;
+  if (!equalsRows27_(old, result)) {
+    if (result.length + 1 > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), result.length + 1 - sheet.getMaxRows());
+    sheet.getRange(2, 3, result.length, 2).setNumberFormat('dd/mm/yyyy');
+    sheet.getRange(2, 7, result.length, 1).setNumberFormat('@');
+    // Annual budgets remain in their original cells, including formulas and simultaneous user edits.
+    sheet.getRange(2, 1, result.length, 7).setValues(result.map(row => row.slice(0, 7)));
+    sheet.getRange(2, 9, result.length, 6).setValues(result.map(row => row.slice(8)));
+  }
+  for (const [id, event] of events) {
+    const childId = state27_(id).childId;
+    if (!childId) continue;
+    const total = result.filter(row => row[0] === id && row[7] !== '').map(row => Number(row[7]) || 0);
+    const state = state27_(id);
+    const annual = total.length ? total.reduce((a, b) => a + b, 0) : '';
+    if (state.annual === annual || state.initializing) continue;
+    const expense = SpreadsheetApp.openById(childId).getSheetByName('Spese');
+    if (expense && state.snapshot) expense.getRange('J1').setValue(annual);
+    state.annual = annual;
+    saveState27_(id, state);
+  }
+}
+
+function runSelected27_(relocate) {
+  withCalendarLock27_(() => {
+    const ctx = calendarContext27_();
+    const event = selectedCalendar27_(ctx);
+    const events = calendarEvents27_(ctx, true);
+    const mapping = sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues().slice(1);
+    if (relocate && !state27_(event['ID EVENTO']).childId) throw Error('Genera o collega prima la Scheda evento.');
+    syncEvent27_(ctx, events.get(String(event['ID EVENTO'])), mapping, relocate);
+    syncCosts27_(ctx, events);
+  });
+  SpreadsheetApp.getActiveSpreadsheet().toast('Sincronizzazione completata');
+}
+
+function aggiornaScheda27() { runSelected27_(true); }
+function sincronizzaSelezione27() { runSelected27_(false); }
+
+function timerCalendario27() {
+  const start = Date.now();
+  withCalendarLock27_(() => {
+    const ctx = calendarContext27_();
+    const events = calendarEvents27_(ctx, true);
+    const mapping = sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues().slice(1);
+    const props = PropertiesService.getScriptProperties();
+    const entries = [...events];
+    const cursor = Number(props.getProperty('cal27:cursor') || 0) % (entries.length || 1);
+    let checked = 0;
+    while (checked < entries.length && Date.now() - start < 180000) {
+      const [id, event] = entries[(cursor + checked++) % entries.length];
+      try {
+        const state = state27_(id);
+        if (!state.childId || state.initializing) {
+          const previous = state.autoImp || '';
+          calendarImp27_(ctx, event, state, mapping);
+          if (state.autoImp !== previous) saveState27_(id, state);
+          continue;
+        }
+        const fileTime = DriveApp.getFileById(state.childId).getLastUpdated().getTime();
+        const unchanged = equalsRows27_(CAL27.fields.map(h => encodeField27_(event[h])), state.snapshot);
+        const suggestion = commitmentFromRows27_(mapping, event.TIPO, event.CLASSE);
+        if (unchanged && fileTime === state.fileTime && suggestion === (state.autoImp || '')) continue;
+        syncEvent27_(ctx, event, mapping, false);
+        const after = state27_(id);
+        after.fileTime = fileTime;
+        saveState27_(id, after);
+      } catch (error) {
+        console.error(id + ': ' + error.message);
+      }
+    }
+    props.setProperty('cal27:cursor', String((cursor + checked) % (entries.length || 1)));
+    syncCosts27_(ctx, events);
+  });
+}
+
+function doGet(e) {
+  const child = String(e?.parameter?.scheda || '');
+  const action = e?.parameter?.azione === 'documento' ? 'documento' : 'sync';
+  if (!/^[-\w]{20,}$/.test(child)) return HtmlService.createHtmlOutput('Apri il comando dalla Scheda evento.');
+  return HtmlService.createHtmlOutput(
+    '<base target="_blank"><p id="status">Operazione in corso…</p><script>' +
+    'const statusEl=document.getElementById("status");google.script.run' +
+    '.withSuccessHandler(result=>{statusEl.textContent=result.message;if(result.url){' +
+    'const a=document.createElement("a");a.href=result.url;a.target="_blank";a.rel="noopener";' +
+    'a.textContent="Apri documento";document.body.appendChild(a);}})' +
+    '.withFailureHandler(error=>{statusEl.textContent=error.message;})' +
+    '.eseguiDaScheda27(' + JSON.stringify(child) + ',' + JSON.stringify(action) + ');</script>'
+  ).setTitle('Calendario 2027');
+}
+
+function eseguiDaScheda27(childId, action) {
+  return withCalendarLock27_(() => {
+    const child = SpreadsheetApp.openById(childId);
+    const data = child.getSheetByName(CAL27.data);
+    const id = data && data.getRange('B1').getDisplayValue();
+    if (!id || state27_(id).childId !== childId) throw Error('Scheda non collegata al Calendario 2027.');
+    const ctx = calendarContext27_();
+    const events = calendarEvents27_(ctx, true);
+    const event = events.get(id);
+    if (!event) throw Error('Evento assente dal Calendario.');
+    const mapping = sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues().slice(1);
+    syncEvent27_(ctx, event, mapping, false);
+    syncCosts27_(ctx, events);
+    return action === 'documento'
+      ? { message: 'Documento generato.', url: generateChildDocument27_(id, event, child) }
+      : { message: 'Sincronizzazione completata.' };
+  });
+}
+
+function creaDocumento27() {
+  const url = withCalendarLock27_(() => {
+    const ctx = calendarContext27_();
+    const selected = selectedCalendar27_(ctx);
+    const event = calendarEvents27_(ctx, false).get(String(selected['ID EVENTO']));
+    const id = String(event['ID EVENTO']);
+    const state = state27_(id);
+    if (!state.childId) throw Error('Genera prima la Scheda evento e scegli il modello in Documenti.');
+    const mapping = sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues().slice(1);
+    syncEvent27_(ctx, event, mapping, false);
+    return generateChildDocument27_(id, event, SpreadsheetApp.openById(state.childId));
+  });
+  SpreadsheetApp.getUi().showModalDialog(HtmlService.createHtmlOutput(
+    '<p><a target="_blank" rel="noopener" href="' + url + '">Apri documento</a></p>'), 'Documento generato');
+}
+
+function generateChildDocument27_(id, event, child) {
+  const sheet = child.getSheetByName('Documenti');
+  const participants = child.getSheetByName('Partecipanti');
+  if (!sheet || !participants) throw Error('La scheda deve avere i fogli Documenti e Partecipanti.');
+  const spec = DOCUMENT_TEMPLATES.find(template => template.label === sheet.getRange('A2').getDisplayValue());
+  if (!spec) throw Error('Scegli il modello in Documenti!A2.');
+  const replacements = buildEventDocumentReplacements_(id, event, spec.key);
+  const athletes = participants.getDataRange().getDisplayValues().slice(1)
+    .filter(row => (row[0] || row[1]) && (!row[4] || normalize_(row[4]) === 'ATLETA'));
+  replacements['lista atleti'] = athletes.map(row => [row[0], row[1], row[3]].filter(Boolean).join(' ')).join('\n');
+  replacements['numero atleti'] = String(athletes.length);
+  if (spec.key === 'OSPITALITA') replacements.N = String(athletes.length);
+  const note = sheet.getRange('B2').getDisplayValue().trim();
+  replacements.istruzioni = note === 'Inserisci le indicazioni specifiche per questo documento.' ? '' : note;
+  const folder = DriveApp.getFolderById(state27_(id).folderId);
+  const name = uniqueDocumentName_(folder, buildGeneratedDocumentName_(spec.key, event, replacements));
+  const file = DriveApp.getFileById(spec.id).makeCopy(name, folder);
+  fillGoogleDocPlaceholdersV2_(file.getId(), replacements);
+  if (replacements.istruzioni) {
+    const doc = DocumentApp.openById(file.getId());
+    if (!doc.getBody().getText().includes(replacements.istruzioni)) doc.getBody().appendParagraph(replacements.istruzioni);
+    doc.saveAndClose();
+  }
+  sheet.appendRow([file.getName(), new Date(), file.getUrl()]);
+  registerGeneratedDocument_(id, spec, file, file.getName());
+  return file.getUrl();
 }
