@@ -739,14 +739,14 @@ function documentRequest27_(sheet) {
 }
 
 function processDocumentRequest27_(event, child, state, sheet, request) {
+  let note = 'Documento generato. Il link è nel registro qui sotto.';
   try {
     generateChildDocument27_(event, child, state, sheet);
   } catch (error) {
-    request.uncheck().setNote('Generazione non riuscita. ' + error.message);
+    note = 'Generazione non riuscita. ' + error.message;
     console.error(event['ID EVENTO'] + ': ' + error.message);
-    return;
   }
-  request.uncheck().setNote('Documento generato. Il link è nel registro qui sotto.');
+  request.setNote(note).insertCheckboxes();
   SpreadsheetApp.flush();
 }
 
