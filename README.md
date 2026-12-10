@@ -7,7 +7,7 @@ Il branch `calendario-2027` contiene lo script del Calendario. Ogni scheda event
 1. Fai il pull di questo branch nel progetto Apps Script del Calendario 2027.
 2. Crea un Google Fogli vuoto denominato **Modello Scheda evento 2027**. In Estensioni → Apps Script incolla il codice presentato sotto e salva. Il file va usato come modello, perché la copia del file porta con sé lo script associato.
 3. Nel progetto Apps Script del **Calendario**, distribuisci una **app web** che esegue come **utente che accede**. Limita l'accesso all'organizzazione e autorizza solo gli operatori che hanno accesso al Calendario e alle schede. L'app web espone il comando avviato dalla scheda e rifiuta i file non registrati.
-4. Riapri il Calendario. Esegui **Calendario 2027 → Configura modello e sincronizzazione** con il link al file modello. Questa operazione installa il trigger di cinque minuti per l'account che la esegue. Configuralo una sola volta dall'account operativo. Dopo aggiornamenti al codice, aggiorna la versione del deployment esistente.
+4. Riapri il Calendario. Esegui **Calendario 2027 → Configura modello e sincronizzazione** con il link al file modello. Questa operazione installa il trigger di cinque minuti per l'account che la esegue. Configuralo una sola volta dall'account operativo. Dopo aggiornamenti al codice della web app, aggiorna la versione del deployment esistente. La spunta in **Documenti** usa il trigger del Calendario, che esegue il codice salvato nel progetto.
 5. Seleziona un evento. **Genera cartella e scheda evento** può riusare i link già presenti, o cercare per nome nella posizione attesa. Per risorse con nomi diversi o omonimi, collega direttamente la cartella e/o la scheda nella riga prima di eseguire il comando.
 
 Le nuove cartelle usano la cartella Drive **2027**. Il codice riusa la classificazione 2026 per Allenamenti e regate (suddivisi per classe), Test fisici, Riunioni e missioni e Foil Academy.
@@ -19,7 +19,7 @@ Il menu di una scheda nuova compare dopo aver aperto il file come editor. I file
 In **Avanzamento** ogni obiettivo occupa una riga, con una casella per attività nell’ordine della scheda. Spunta le attività in **Attività**. L’intero riepilogo è un link alla scheda. Inserisci i tecnici in **Partecipanti**.
 
 - Modifica i campi condivisi nella riga del Calendario o in **Dati evento**. La riconciliazione usa la copia precedente e la data di modifica per campo. Se due modifiche confliggono e il timestamp manca o coincide, ha precedenza il Calendario.
-- In **Documenti**, scegli il modello in **A2**. Il comando **Genera documento** crea una bozza nella cartella evento e registra il link. Lascia **B2** vuota per compilare il modello con i dati disponibili. Per indicazioni aggiuntive, usa una riga per modifica. Esempi: `Ora in: 10:30`, `Sostituisci "un gommone zonale" con "due gommoni zonali"`, `Aggiungi: Portare il certificato medico.`
+- In **Documenti**, scegli il modello in **A2**. Spunta **Genera documento** in **C2**. Il trigger periodico del Calendario crea la bozza nella cartella evento, registra il link sotto l’intestazione **Link** e deseleziona la casella. In caso di errore, la nota della casella indica cosa correggere. Lascia **B2** vuota per compilare il modello con i dati disponibili. Per indicazioni aggiuntive, usa una riga per modifica. Esempi: `Ora in: 10:30`, `Sostituisci "un gommone zonale" con "due gommoni zonali"`, `Aggiungi: Portare il certificato medico.`
 - Da una scheda, il comando di sincronizzazione apre un dialogo con **Esegui ora**. Dal Calendario il comando opera sulla riga selezionata. Il trigger periodico usa l'account che lo ha installato, con un limite di lavoro per esecuzione.
 - **Aggiorna scheda evento e cartella** applica anche rinomina e spostamento. Le modifiche periodiche non spostano cartelle.
 - In **Spese**, inserisci un preventivo con numero vuoto. Per un pagamento seleziona una pratica ancora da saldare o **Nuovo pagamento**, compila l'eventuale RIF e spunta **Registra**. Il registro viene elaborato dalla sincronizzazione. Gli errori sono riportati come nota della casella.
@@ -32,7 +32,6 @@ In **Avanzamento** ogni obiettivo occupa una riga, con una casella per attività
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Scheda evento')
     .addItem('Salva e sincronizza', 'sincronizzaScheda')
-    .addItem('Genera documento', 'generaDocumentoScheda')
     .addToUi();
 }
 
@@ -49,7 +48,6 @@ function onEdit(e) {
 }
 
 function sincronizzaScheda() { apriComando('sync'); }
-function generaDocumentoScheda() { apriComando('documento'); }
 
 function apriComando(action) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();

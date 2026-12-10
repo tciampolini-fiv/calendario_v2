@@ -15,7 +15,6 @@ function onOpen() {
     .addItem('Genera cartella e scheda evento', 'apriScheda27')
     .addItem('Aggiorna scheda evento e cartella', 'aggiornaScheda27')
     .addItem('Salva e sincronizza', 'sincronizzaSelezione27')
-    .addItem('Genera documento', 'creaDocumento27')
     .addSeparator()
     .addItem('Configura modello e sincronizzazione', 'configuraCalendario27')
     .addToUi();
@@ -253,6 +252,7 @@ function apriScheda27() {
       initializeChild27_(ctx, event, knownChild, state);
       delete state.initializing;
     }
+    documentRequest27_(knownChild.getSheetByName('Documenti'));
     saveState27_(id, state);
     publishLinks27_(ctx, event, knownChild, folder, progress27_(knownChild));
   });
@@ -500,7 +500,7 @@ function expensesSummary27_(child) {
   return totals;
 }
 
-function syncEvent27_(ctx, event, mapping, relocate) {
+function syncEvent27_(ctx, event, mapping, relocate, fileTime) {
   const id = String(event['ID EVENTO']);
   const state = state27_(id);
   if (!state.childId || state.initializing) {
@@ -509,10 +509,18 @@ function syncEvent27_(ctx, event, mapping, relocate) {
     return;
   }
   const child = SpreadsheetApp.openById(state.childId);
+  const documents = child.getSheetByName('Documenti');
+  const documentRequest = documentRequest27_(documents);
+  const documentPending = documentRequest?.isChecked() === true;
+  if (fileTime !== undefined && !documentPending && fileTime === state.fileTime &&
+      equalsRows27_(CAL27.fields.map(h => encodeField27_(event[h])), state.snapshot) &&
+      commitmentFromRows27_(mapping, event.TIPO, event.CLASSE) === (state.autoImp || '')) return;
+
   const folder = DriveApp.getFolderById(state.folderId);
   const data = child.getSheetByName(CAL27.data);
   const expenses = child.getSheetByName('Spese');
   if (data) syncFields27_(ctx, event, data, state);
+  if (documentPending) processDocumentRequest27_(event, child, state, documents, documentRequest);
   calendarImp27_(ctx, event, state, mapping);
   if (data) {
     const impRow = 4 + CAL27.fields.indexOf('IMPEGNO');
@@ -547,6 +555,7 @@ function syncEvent27_(ctx, event, mapping, relocate) {
     const name = buildEventSheetName_(event);
     if (file.getName() !== name) file.setName(name);
   }
+  if (fileTime !== undefined) state.fileTime = fileTime;
   saveState27_(id, state);
   const progress = progress27_(child);
   publishLinks27_(ctx, event, child, folder, progress);
@@ -668,13 +677,7 @@ function timerCalendario27() {
           continue;
         }
         const fileTime = DriveApp.getFileById(state.childId).getLastUpdated().getTime();
-        const unchanged = equalsRows27_(CAL27.fields.map(h => encodeField27_(event[h])), state.snapshot);
-        const suggestion = commitmentFromRows27_(mapping, event.TIPO, event.CLASSE);
-        if (unchanged && fileTime === state.fileTime && suggestion === (state.autoImp || '')) continue;
-        syncEvent27_(ctx, event, mapping, false);
-        const after = state27_(id);
-        after.fileTime = fileTime;
-        saveState27_(id, after);
+        syncEvent27_(ctx, event, mapping, false, fileTime);
       } catch (error) {
         console.error(id + ': ' + error.message);
       }
@@ -686,20 +689,20 @@ function timerCalendario27() {
 
 function doGet(e) {
   const child = String(e?.parameter?.scheda || '');
-  const action = e?.parameter?.azione === 'documento' ? 'documento' : 'sync';
   if (!/^[-\w]{20,}$/.test(child)) return HtmlService.createHtmlOutput('Apri il comando dalla Scheda evento.');
+  if (e?.parameter?.azione === 'documento') {
+    return HtmlService.createHtmlOutput('Nella scheda evento, apri Documenti e spunta Genera documento.');
+  }
   return HtmlService.createHtmlOutput(
-    '<base target="_blank"><p id="status">Operazione in corso…</p><script>' +
+    '<p id="status">Operazione in corso…</p><script>' +
     'const statusEl=document.getElementById("status");google.script.run' +
-    '.withSuccessHandler(result=>{statusEl.textContent=result.message;if(result.url){' +
-    'const a=document.createElement("a");a.href=result.url;a.target="_blank";a.rel="noopener";' +
-    'a.textContent="Apri documento";document.body.appendChild(a);}})' +
+    '.withSuccessHandler(result=>{statusEl.textContent=result.message;})' +
     '.withFailureHandler(error=>{statusEl.textContent=error.message;})' +
-    '.eseguiDaScheda27(' + JSON.stringify(child) + ',' + JSON.stringify(action) + ');</script>'
+    '.eseguiDaScheda27(' + JSON.stringify(child) + ');</script>'
   ).setTitle('Calendario 2027');
 }
 
-function eseguiDaScheda27(childId, action) {
+function eseguiDaScheda27(childId) {
   return withCalendarLock27_(() => {
     const child = SpreadsheetApp.openById(childId);
     const data = child.getSheetByName(CAL27.data);
@@ -709,9 +712,6 @@ function eseguiDaScheda27(childId, action) {
     const events = calendarEvents27_(ctx, true);
     const event = events.get(id);
     if (!event) throw Error('Evento assente dal Calendario.');
-    if (action === 'documento') {
-      return { message: 'Documento generato.', url: generateChildDocument27_(ctx, event, child) };
-    }
     const mapping = sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues().slice(1);
     syncEvent27_(ctx, event, mapping, false);
     syncCosts27_(ctx, events);
@@ -719,25 +719,40 @@ function eseguiDaScheda27(childId, action) {
   });
 }
 
-function creaDocumento27() {
-  const url = withCalendarLock27_(() => {
-    const ctx = calendarContext27_();
-    const selected = selectedCalendar27_(ctx);
-    const event = calendarEvents27_(ctx, false).get(String(selected['ID EVENTO']));
-    const id = String(event['ID EVENTO']);
-    const state = state27_(id);
-    if (!state.childId) throw Error('Genera prima la Scheda evento e scegli il modello in Documenti.');
-    return generateChildDocument27_(ctx, event, SpreadsheetApp.openById(state.childId));
-  });
-  SpreadsheetApp.getUi().showModalDialog(HtmlService.createHtmlOutput(
-    '<p><a target="_blank" rel="noopener" href="' + url + '">Apri documento</a></p>'), 'Documento generato');
+function documentRequest27_(sheet) {
+  if (!sheet) return null;
+  const header = sheet.getRange('C1');
+  const label = header.getDisplayValue();
+  if (label && label !== 'Genera documento') return null;
+  const request = sheet.getRange('C2');
+  const value = request.getValue();
+  const rule = request.getDataValidation();
+  if (!rule || rule.getCriteriaType() !== SpreadsheetApp.DataValidationCriteria.CHECKBOX) {
+    if (value !== '' && typeof value !== 'boolean') return null;
+    request.insertCheckboxes().setValue(value === true).setHorizontalAlignment('center');
+  }
+  if (!label) {
+    sheet.getRange('B1').copyTo(header, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+    header.setValue('Genera documento');
+  }
+  return request;
 }
 
-function generateChildDocument27_(ctx, event, child) {
+function processDocumentRequest27_(event, child, state, sheet, request) {
+  try {
+    generateChildDocument27_(event, child, state, sheet);
+  } catch (error) {
+    request.uncheck().setNote('Generazione non riuscita. ' + error.message);
+    console.error(event['ID EVENTO'] + ': ' + error.message);
+    return;
+  }
+  request.uncheck().setNote('Documento generato. Il link è nel registro qui sotto.');
+  SpreadsheetApp.flush();
+}
+
+function generateChildDocument27_(event, child, state, sheet) {
   const id = String(event['ID EVENTO']);
-  const state = state27_(id);
   if (!state.folderId || state.initializing) throw Error('Completa prima la creazione della scheda evento.');
-  const sheet = child.getSheetByName('Documenti');
   const participantsSheet = child.getSheetByName('Partecipanti');
   const data = child.getSheetByName(CAL27.data);
   if (!sheet || !participantsSheet || !data) throw Error('La scheda deve avere i fogli Documenti, Partecipanti e Dati evento.');
@@ -745,8 +760,6 @@ function generateChildDocument27_(ctx, event, child) {
   const spec = DOCUMENT_TEMPLATES.find(template => template.label === label.trim());
   if (!spec) throw Error('Scegli il modello in Documenti!A2. Le indicazioni in B2 sono facoltative.');
 
-  syncFields27_(ctx, event, data, state);
-  saveState27_(id, state);
   const participants = participantsSheet.getDataRange().getDisplayValues().slice(1)
     .filter(([name, surname]) => String(name + surname).trim())
     .map(([name, surname, , club, role]) => ({ name, surname, club, role }));
@@ -762,7 +775,6 @@ function generateChildDocument27_(ctx, event, child) {
       customize: replacements => documentChanges27_(replacements, instructions)
     });
   sheet.appendRow([file.name, new Date(), file.url]);
-  return file.url;
 }
 
 function documentChanges27_(replacements, instructions) {
