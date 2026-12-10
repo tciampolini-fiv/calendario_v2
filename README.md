@@ -26,6 +26,10 @@ In **Avanzamento** ogni obiettivo occupa una riga, con una casella per attività
 - Gli IMP si compilano in `_CONFIG_IMPEGNI` e, quando necessario, direttamente sull'evento o sulla registrazione. Il registro conserva l'IMP usato per il pagamento. Una pratica ha un solo IMP per il residuo; pagamenti e residui sono riepilogati per evento e IMP.
 - In **Calendario spese**, compila il **Preventivo inizio anno** sulla riga evento/IMP. Eventi con importi che vengono rimossi dal Calendario restano visibili nel riepilogo come annullati.
 
+## Indicazioni libere con Gemini
+
+Imposta `GEMINI_API_KEY` nelle proprietà dello script del Calendario, come nel progetto Studente–Atleta. Puoi impostare `GEMINI_DOCUMENT_MODEL` se usi un modello diverso. Dopo aver caricato il manifest, autorizza la richiesta esterna con l’account del trigger. Con B2 vuota o con le istruzioni strutturate, la compilazione è locale. Per le istruzioni libere, la Gemini API riceve B2 e il testo della bozza compilata. Gli errori sono riportati nella nota di C2.
+
 ## Script da salvare nel Modello Scheda evento 2027
 
 ```javascript
