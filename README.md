@@ -19,6 +19,7 @@ Il menu di una scheda nuova compare dopo aver aperto il file come editor. I file
 In **Avanzamento** ogni obiettivo occupa una riga, con una casella per attività nell’ordine della scheda. Spunta le attività in **Attività**. L’intero riepilogo è un link alla scheda. Inserisci i tecnici in **Partecipanti**.
 
 - Modifica i campi condivisi nella riga del Calendario o in **Dati evento**. La riconciliazione usa la copia precedente e la data di modifica per campo. Se due modifiche confliggono e il timestamp manca o coincide, ha precedenza il Calendario.
+- In **Documenti**, scegli il modello in **A2**. Il comando **Genera documento** crea una bozza nella cartella evento e registra il link. Lascia **B2** vuota per compilare il modello con i dati disponibili. Per indicazioni aggiuntive, usa una riga per modifica. Esempi: `Ora in: 10:30`, `Sostituisci "un gommone zonale" con "due gommoni zonali"`, `Aggiungi: Portare il certificato medico.`
 - Da una scheda, il comando di sincronizzazione apre un dialogo con **Esegui ora**. Dal Calendario il comando opera sulla riga selezionata. Il trigger periodico usa l'account che lo ha installato, con un limite di lavoro per esecuzione.
 - **Aggiorna scheda evento e cartella** applica anche rinomina e spostamento. Le modifiche periodiche non spostano cartelle.
 - In **Spese**, inserisci un preventivo con numero vuoto. Per un pagamento seleziona una pratica ancora da saldare o **Nuovo pagamento**, compila l'eventuale RIF e spunta **Registra**. Il registro viene elaborato dalla sincronizzazione. Gli errori sono riportati come nota della casella.
@@ -31,7 +32,7 @@ In **Avanzamento** ogni obiettivo occupa una riga, con una casella per attività
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Scheda evento')
     .addItem('Salva e sincronizza', 'sincronizzaScheda')
-    .addItem('Genera documento con istruzioni', 'generaDocumentoScheda')
+    .addItem('Genera documento', 'generaDocumentoScheda')
     .addToUi();
 }
 

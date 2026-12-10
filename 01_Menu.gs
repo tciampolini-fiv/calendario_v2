@@ -15,7 +15,7 @@ function onOpen() {
     .addItem('Genera cartella e scheda evento', 'apriScheda27')
     .addItem('Aggiorna scheda evento e cartella', 'aggiornaScheda27')
     .addItem('Salva e sincronizza', 'sincronizzaSelezione27')
-    .addItem('Genera documento con istruzioni', 'creaDocumento27')
+    .addItem('Genera documento', 'creaDocumento27')
     .addSeparator()
     .addItem('Configura modello e sincronizzazione', 'configuraCalendario27')
     .addToUi();
@@ -63,6 +63,7 @@ function calendarContext27_() {
   const values = sheet.getDataRange().getValues();
   const map = {};
   values[0].forEach((value, i) => { if (value) map[String(value).trim()] = i + 1; });
+  map['ALLOGGIO / STRUTTURA'] = map['ALLOGGIO / STRUTTURA'] || map.ALLOGGIO;
   return { sheet, map, values };
 }
 
@@ -103,6 +104,7 @@ function onEdit(e) {
   if (!e || !e.range || e.range.getSheet().getName() !== APP.SHEETS.CALENDAR) return;
   const sheet = e.range.getSheet();
   const map = headerMap_(sheet);
+  map['ALLOGGIO / STRUTTURA'] = map['ALLOGGIO / STRUTTURA'] || map.ALLOGGIO;
   const fields = CAL27.fields.filter(h => map[h] >= e.range.getColumn() && map[h] <= e.range.getLastColumn());
   if (!fields.length) return;
   const row = Math.max(2, e.range.getRow());
@@ -198,7 +200,7 @@ function namedFolder27_(event) {
 }
 
 function apriScheda27() {
-  const url = withCalendarLock27_(() => {
+  withCalendarLock27_(() => {
     const ctx = calendarContext27_();
     const event = selectedCalendar27_(ctx);
     calendarEvents27_(ctx, false);
@@ -253,10 +255,8 @@ function apriScheda27() {
     }
     saveState27_(id, state);
     publishLinks27_(ctx, event, knownChild, folder, progress27_(knownChild));
-    return knownChild.getUrl();
   });
-  SpreadsheetApp.getUi().showModalDialog(HtmlService.createHtmlOutput(
-    '<p><a target="_blank" rel="noopener" href="' + url + '">Apri la Scheda evento</a></p>'), 'Scheda evento');
+  SpreadsheetApp.getActiveSpreadsheet().toast('Cartella e scheda evento disponibili nella riga del Calendario.');
 }
 
 function initializeChild27_(ctx, event, child, state) {
@@ -311,7 +311,8 @@ function initializeChild27_(ctx, event, child, state) {
   }
   configureChildLayout27_(child);
   child.getSheetByName('Documenti').getRange('A2').setDataValidation(
-    SpreadsheetApp.newDataValidation().requireValueInList(DOCUMENT_TEMPLATES.map(template => template.label)).build());
+    SpreadsheetApp.newDataValidation().requireValueInList(DOCUMENT_TEMPLATES.map(template => template.label))
+      .setAllowInvalid(false).build());
   state.snapshot = CAL27.fields.map(h => encodeField27_(event[h]));
 }
 
@@ -386,17 +387,27 @@ function configureChildLayout27_(child) {
     statusColumn.setDataValidation(SpreadsheetApp.newDataValidation()
       .requireValueInList(statuses, true).setAllowInvalid(false).build());
   }
-  const count = activities.getLastRow() - 1;
-  if (count > 0) {
-    const rows = activities.getRange(2, 1, count, 8);
-    const colors = ['#e8f0fe', '#e6f4ea', '#fef7e0', '#fce8e6', '#f3e8fd', '#e0f7fa'];
-    const goals = new Map();
-    const backgrounds = rows.getValues().map(([goal]) => {
-      if (goal && !goals.has(goal)) goals.set(goal, colors[goals.size % colors.length]);
-      return Array(8).fill(goals.get(goal) || null);
-    });
-    rows.setBackgrounds(backgrounds);
-  }
+  const activityRows = activities.getRange(2, 1, activities.getMaxRows() - 1, 8);
+  const rules = activities.getConditionalFormatRules();
+  let changed = false;
+  const updatedRules = rules.map(rule => {
+    const condition = rule.getBooleanCondition();
+    if (!condition || condition.getCriteriaType() !== SpreadsheetApp.BooleanCriteria.CUSTOM_FORMULA) return rule;
+    const [formula] = condition.getCriteriaValues();
+    const [range, extra] = rule.getRanges();
+    if (extra || range.getRow() !== 2) return rule;
+    if (/^=\$A2="/i.test(formula) && range.getColumn() === 1 && range.getNumColumns() === 2) {
+      changed = true;
+      return rule.copy().setRanges([activityRows]).build();
+    }
+    if (/^=\$E2="(FATTO|SCADUTO|IN ATTESA)"$/i.test(formula) &&
+        range.getColumn() === 5 && range.getNumColumns() === 1 && condition.getBackgroundObject()) {
+      changed = true;
+      return rule.copy().setBackground(null).build();
+    }
+    return rule;
+  });
+  if (changed) activities.setConditionalFormatRules(updatedRules);
   child.getSheetByName('Partecipanti').getRange('E2:E').setDataValidation(
     SpreadsheetApp.newDataValidation().requireValueInList(['Atleta', 'Tecnico', 'Altro', 'Aggregato'], true)
       .setAllowInvalid(true).build());
@@ -698,12 +709,13 @@ function eseguiDaScheda27(childId, action) {
     const events = calendarEvents27_(ctx, true);
     const event = events.get(id);
     if (!event) throw Error('Evento assente dal Calendario.');
+    if (action === 'documento') {
+      return { message: 'Documento generato.', url: generateChildDocument27_(ctx, event, child) };
+    }
     const mapping = sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues().slice(1);
     syncEvent27_(ctx, event, mapping, false);
     syncCosts27_(ctx, events);
-    return action === 'documento'
-      ? { message: 'Documento generato.', url: generateChildDocument27_(id, event, child) }
-      : { message: 'Sincronizzazione completata.' };
+    return { message: 'Sincronizzazione completata.' };
   });
 }
 
@@ -715,38 +727,71 @@ function creaDocumento27() {
     const id = String(event['ID EVENTO']);
     const state = state27_(id);
     if (!state.childId) throw Error('Genera prima la Scheda evento e scegli il modello in Documenti.');
-    const mapping = sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues().slice(1);
-    syncEvent27_(ctx, event, mapping, false);
-    return generateChildDocument27_(id, event, SpreadsheetApp.openById(state.childId));
+    return generateChildDocument27_(ctx, event, SpreadsheetApp.openById(state.childId));
   });
   SpreadsheetApp.getUi().showModalDialog(HtmlService.createHtmlOutput(
     '<p><a target="_blank" rel="noopener" href="' + url + '">Apri documento</a></p>'), 'Documento generato');
 }
 
-function generateChildDocument27_(id, event, child) {
+function generateChildDocument27_(ctx, event, child) {
+  const id = String(event['ID EVENTO']);
+  const state = state27_(id);
+  if (!state.folderId || state.initializing) throw Error('Completa prima la creazione della scheda evento.');
   const sheet = child.getSheetByName('Documenti');
-  const participants = child.getSheetByName('Partecipanti');
-  if (!sheet || !participants) throw Error('La scheda deve avere i fogli Documenti e Partecipanti.');
-  const spec = DOCUMENT_TEMPLATES.find(template => template.label === sheet.getRange('A2').getDisplayValue());
-  if (!spec) throw Error('Scegli il modello in Documenti!A2.');
-  const replacements = buildEventDocumentReplacements_(id, event, spec.key);
-  const athletes = participants.getDataRange().getDisplayValues().slice(1)
-    .filter(row => (row[0] || row[1]) && (!row[4] || normalize_(row[4]) === 'ATLETA'));
-  replacements['lista atleti'] = athletes.map(row => [row[0], row[1], row[3]].filter(Boolean).join(' ')).join('\n');
-  replacements['numero atleti'] = String(athletes.length);
-  if (spec.key === 'OSPITALITA') replacements.N = String(athletes.length);
-  const note = sheet.getRange('B2').getDisplayValue().trim();
-  replacements.istruzioni = note === 'Inserisci le indicazioni specifiche per questo documento.' ? '' : note;
-  const folder = DriveApp.getFolderById(state27_(id).folderId);
-  const name = uniqueDocumentName_(folder, buildGeneratedDocumentName_(spec.key, event, replacements));
-  const file = DriveApp.getFileById(spec.id).makeCopy(name, folder);
-  fillGoogleDocPlaceholdersV2_(file.getId(), replacements);
-  if (replacements.istruzioni) {
-    const doc = DocumentApp.openById(file.getId());
-    if (!doc.getBody().getText().includes(replacements.istruzioni)) doc.getBody().appendParagraph(replacements.istruzioni);
-    doc.saveAndClose();
+  const participantsSheet = child.getSheetByName('Partecipanti');
+  const data = child.getSheetByName(CAL27.data);
+  if (!sheet || !participantsSheet || !data) throw Error('La scheda deve avere i fogli Documenti, Partecipanti e Dati evento.');
+  const [[label, description]] = sheet.getRange('A2:B2').getDisplayValues();
+  const spec = DOCUMENT_TEMPLATES.find(template => template.label === label.trim());
+  if (!spec) throw Error('Scegli il modello in Documenti!A2. Le indicazioni in B2 sono facoltative.');
+
+  syncFields27_(ctx, event, data, state);
+  saveState27_(id, state);
+  const participants = participantsSheet.getDataRange().getDisplayValues().slice(1)
+    .filter(([name, surname]) => String(name + surname).trim())
+    .map(([name, surname, , club, role]) => ({ name, surname, club, role }));
+  const technicians = participants.filter(p => normalize_(p.role) === 'TECNICO')
+    .map(p => [p.name, p.surname].filter(Boolean).join(' ')).join('\n');
+  const documentEvent = { ...event };
+  if (technicians) documentEvent[APP.CALENDAR_HEADERS.TECHNICIANS] = technicians;
+  const instructions = description.trim() === 'Inserisci le indicazioni specifiche per questo documento.'
+    ? '' : description;
+  const { created: [file] } = generateDocumentsForEvent_(
+    id, documentEvent, state.folderId, [spec.key], {
+      participants: participants.length ? participants : undefined,
+      customize: replacements => documentChanges27_(replacements, instructions)
+    });
+  sheet.appendRow([file.name, new Date(), file.url]);
+  return file.url;
+}
+
+function documentChanges27_(replacements, instructions) {
+  const replacementsInText = [];
+  const paragraphs = [];
+  const extraFields = ['protocollo', 'ora in', 'ora out', 'data conferma', 'presidente di zona', 'presidente circolo'];
+  const fields = new Map([...Object.keys(replacements), ...extraFields].map(key => [normalize_(key), key]));
+  for (const line of instructions.split(/\r?\n/).map(line => line.trim()).filter(Boolean)) {
+    const replacement = line.match(/^sostituisci\s+[«"](.+?)[»"]\s+con\s+[«"](.*)[»"]\s*[.]?$/i);
+    if (replacement) {
+      replacementsInText.push(replacement.slice(1));
+      continue;
+    }
+    const entry = line.match(/^([^:=]+?)\s*[:=]\s*(.+)$/);
+    if (entry && /^aggiungi$/i.test(entry[1])) {
+      paragraphs.push(entry[2]);
+    } else if (entry && fields.has(normalize_(entry[1]))) {
+      replacements[fields.get(normalize_(entry[1]))] = entry[2];
+    } else {
+      throw Error('In Documenti!B2 usa un’indicazione per riga: «campo: valore», «Aggiungi: testo» o «Sostituisci "testo" con "nuovo testo"».');
+    }
   }
-  sheet.appendRow([file.getName(), new Date(), file.getUrl()]);
-  registerGeneratedDocument_(id, spec, file, file.getName());
-  return file.getUrl();
+  if (!replacementsInText.length && !paragraphs.length) return undefined;
+  return body => {
+    for (const [before, after] of replacementsInText) {
+      const pattern = escapeRegexV2_(before);
+      if (!body.findText(pattern)) throw Error('Testo da sostituire assente dal documento: ' + before);
+      body.replaceText(pattern, safeDocReplacementV2_(after));
+    }
+    paragraphs.forEach(paragraph => body.appendParagraph(paragraph));
+  };
 }

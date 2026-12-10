@@ -8,11 +8,11 @@ const EVENT_DRIVE = Object.freeze({
 });
 
 const DOCUMENT_TEMPLATES = Object.freeze([
-  { key:'CONV_ATLETI', label:'Convocazione atleti', id:'1SpOMrpDwe8aTW9QAyby865WufnD40AsPx6t8zm6Yw3E' },
-  { key:'CONV_TECNICO', label:'Convocazione tecnico', id:'1Xb61H5TQ0avz8n5_THn-BSd1Xd4YBtmOD3Lu2uwUuJw' },
-  { key:'GOMMONE', label:'Richiesta gommone alla Zona', id:'1uvK4J8WrWekpMrkPTkpUvsdYTggBhwzCDJaJmyIhUko' },
-  { key:'OSPITALITA', label:'Richiesta ospitalità circolo', id:'1NuheJqcwtLxp8muTdbnpcZc22Z8HJgA-jbdt_Sq6ruk' },
-  { key:'RINGRAZIAMENTO', label:'Ringraziamento circolo', id:'11Fqn8U3Hs8MgJPH0tQTKDEozmWDftPtmELoLjgMFg7c' }
+  { key:'CONV_ATLETI', label:'Convocazione atleti', id:'1m62DG8H3E1e73Pks-VuDY1oBTfOlrHLYjnwL_04dOwU' },
+  { key:'CONV_TECNICO', label:'Convocazione tecnico', id:'13cOjsvzMMjU1gt50wGZN8sRiezOybERHc-qPLobkuck' },
+  { key:'GOMMONE', label:'Richiesta gommone alla Zona', id:'1osXvpDH817RzcWPiVlQj_b9GbONHKzDT4R-6g-k7tTk' },
+  { key:'OSPITALITA', label:'Richiesta ospitalità circolo', id:'19TETnMpOG6AiwjlUS1VptWNMHJsqup2GI0DwyhByV0w' },
+  { key:'RINGRAZIAMENTO', label:'Ringraziamento circolo', id:'1mQliO1AOHG1r-_Colgvx3lGYrax2MEcbKUWrUk_tvD4' }
 ]);
 
 function createWorkFolderForSelectedEvent() {
@@ -88,19 +88,29 @@ function generateDocumentsForSelectedEvent() {
   return result;
 }
 
-function generateDocumentsForEvent_(eventId, event, folderId, templateKeys) {
+function generateDocumentsForEvent_(eventId, event, folderId, templateKeys, options = {}) {
   const folder = DriveApp.getFolderById(folderId);
   const created = [];
 
   templateKeys.forEach(key => {
     const spec = DOCUMENT_TEMPLATES.find(x => x.key === key);
     if (!spec) return;
-    const replacements = buildEventDocumentReplacements_(eventId, event, spec.key);
+    const replacements = buildEventDocumentReplacements_(eventId, event, spec.key, options.participants);
+    const editBody = options.customize && options.customize(replacements);
     const template = DriveApp.getFileById(spec.id);
     let name = buildGeneratedDocumentName_(spec.key, event, replacements);
     name = uniqueDocumentName_(folder, name);
     const copy = template.makeCopy(name, folder);
-    fillGoogleDocPlaceholdersV2_(copy.getId(), replacements);
+    try {
+      fillGoogleDocPlaceholdersV2_(copy.getId(), replacements, editBody);
+    } catch (error) {
+      try {
+        copy.setTrashed(true);
+      } catch (cleanupError) {
+        console.error('Copia incompleta ' + copy.getId() + ': ' + cleanupError.message);
+      }
+      throw error;
+    }
     registerGeneratedDocument_(eventId, spec, copy, name);
     created.push({ key:spec.key, name:name, id:copy.getId(), url:copy.getUrl() });
   });
@@ -108,10 +118,9 @@ function generateDocumentsForEvent_(eventId, event, folderId, templateKeys) {
   return { success:true, folderUrl:folder.getUrl(), created:created };
 }
 
-function buildEventDocumentReplacements_(eventId, event, templateKey) {
+function buildEventDocumentReplacements_(eventId, event, templateKey, participants = getParticipantsForEvent_(eventId)) {
   const start = event[APP.CALENDAR_HEADERS.START];
   const end = event[APP.CALENDAR_HEADERS.END];
-  const participants = getParticipantsForEvent_(eventId);
   const athletes = participants.filter(p => !normalize_(p.role) || normalize_(p.role) === 'ATLETA');
   const athleteLines = athletes.map(p => {
     const name = [p.name, p.surname].filter(Boolean).join(' ').trim();
@@ -153,7 +162,7 @@ function buildEventDocumentReplacements_(eventId, event, templateKey) {
   return reps;
 }
 
-function fillGoogleDocPlaceholdersV2_(docId, replacements) {
+function fillGoogleDocPlaceholdersV2_(docId, replacements, editBody) {
   const doc = DocumentApp.openById(docId);
   const body = doc.getBody();
   Object.keys(replacements).forEach(key => {
@@ -162,6 +171,7 @@ function fillGoogleDocPlaceholdersV2_(docId, replacements) {
     body.replaceText('(?i)\\{\\{' + escapeRegexV2_(key) + '\\}\\}', safeDocReplacementV2_(value));
   });
   if (replacements.classe) body.replaceText('(?i)\\{classe\\}\\}', safeDocReplacementV2_(replacements.classe));
+  if (editBody) editBody(body);
   doc.saveAndClose();
 }
 
