@@ -746,7 +746,7 @@ function processDocumentRequest27_(event, child, state, sheet, request) {
     note = 'Generazione non riuscita. ' + error.message;
     console.error(event['ID EVENTO'] + ': ' + error.message);
   }
-  request.setNote(note).insertCheckboxes();
+  request.insertCheckboxes().setValue(false).setNote(note);
   SpreadsheetApp.flush();
 }
 
