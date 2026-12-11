@@ -449,11 +449,17 @@ function syncEvent27_(ctx, event, mapping, relocate, fileTime) {
       equalsRows27_(CAL27.fields.map(h => encodeField27_(event[h])), state.snapshot) &&
       commitmentFromRows27_(mapping, event.TIPO, event.CLASSE) === (state.autoImp || '')) return;
 
-  const folder = DriveApp.getFolderById(state.folderId);
   const data = child.getSheetByName(CAL27.data);
   const expenses = child.getSheetByName('Spese');
-  if (data) syncFields27_(ctx, event, data, state);
+  try {
+    if (data) syncFields27_(ctx, event, data, state);
+  } catch (error) {
+    if (documentPending) finishDocumentRequest27_(documents, documentRequest,
+      'Errore [DOC_SYNC]: ' + (error.message || String(error)));
+    throw error;
+  }
   if (documentPending) processDocumentRequest27_(event, child, state, documents, documentRequest);
+  const folder = DriveApp.getFolderById(state.folderId);
   calendarImp27_(ctx, event, state, mapping);
   if (data) {
     const impRow = 4 + CAL27.fields.indexOf('IMPEGNO');
@@ -678,16 +684,26 @@ function documentRequest27_(sheet) {
     ? request : null;
 }
 
+function finishDocumentRequest27_(sheet, request, message) {
+  sheet.getRange('D2').setValue(message);
+  request.uncheck().setNote(message);
+  SpreadsheetApp.flush();
+}
+
 function processDocumentRequest27_(event, child, state, sheet, request) {
-  let note = 'Documento generato. Il link è nel registro qui sotto.';
+  sheet.getRange('D1').setValue('Esito generazione');
+  sheet.getRange('D2').setValue('Generazione in corso…');
+  SpreadsheetApp.flush();
+
+  let message;
   try {
     generateChildDocument27_(event, child, state, sheet);
+    message = 'Documento generato. Il link è nel registro qui sotto.';
   } catch (error) {
-    note = 'Generazione non riuscita. ' + error.message;
-    console.error(event['ID EVENTO'] + ': ' + error.message);
+    message = 'Errore [DOC_GENERAZIONE]: ' + (error.message || String(error));
+    console.error(event['ID EVENTO'] + ': ' + message);
   }
-  request.uncheck().setNote(note);
-  SpreadsheetApp.flush();
+  finishDocumentRequest27_(sheet, request, message);
 }
 
 function generateChildDocument27_(event, child, state, sheet) {
@@ -708,7 +724,7 @@ function generateChildDocument27_(event, child, state, sheet) {
   const documentEvent = { ...event };
   if (technicians) documentEvent[APP.CALENDAR_HEADERS.TECHNICIANS] = technicians;
   const instructions = description.trim() === 'Inserisci le indicazioni specifiche per questo documento.'
-    ? '' : description;
+    ? '' : description.trim();
   const { created: [file] } = generateDocumentsForEvent_(
     id, documentEvent, state.folderId, [spec.key], {
       participants: participants.length ? participants : undefined,
@@ -718,6 +734,7 @@ function generateChildDocument27_(event, child, state, sheet) {
 }
 
 function documentChanges27_(replacements, instructions) {
+  if (!instructions.trim()) return undefined;
   const replacementsInText = [];
   const paragraphs = [];
   const extraFields = ['protocollo', 'ora in', 'ora out', 'data conferma', 'presidente di zona', 'presidente circolo'];
