@@ -677,7 +677,26 @@ function timerCalendario27() {
           continue;
         }
         const fileTime = DriveApp.getFileById(state.childId).getLastUpdated().getTime();
-        syncEvent27_(ctx, event, mapping, false, fileTime);
+        const data = SpreadsheetApp.openById(state.childId).getSheetByName(CAL27.data);
+        const request = data && data.getRange('D2').getDisplayValue();
+        if (!/^SYNC:[0-9a-f-]{36}$/i.test(request || '') ||
+            data.getRange('E2').getDisplayValue().startsWith(request + '\n')) {
+          syncEvent27_(ctx, event, mapping, false, fileTime);
+          continue;
+        }
+        let result;
+        try {
+          syncEvent27_(ctx, event, mapping, false);
+          syncCosts27_(ctx, events);
+          SpreadsheetApp.flush();
+          result = 'Aggiornamento eseguito.';
+        } catch (error) {
+          result = 'Errore [SYNC_CALENDARIO]: ' + (error.message || String(error));
+          console.error(id + ': ' + result);
+        }
+        if (data.getRange('D2').getDisplayValue() === request) {
+          data.getRange('E2').setValue(request + '\n' + result);
+        }
       } catch (error) {
         console.error(id + ': ' + error.message);
       }
