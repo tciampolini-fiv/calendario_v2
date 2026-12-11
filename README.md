@@ -20,7 +20,7 @@ In **Avanzamento** ogni obiettivo occupa una riga, con una casella per attività
 
 - Modifica i campi condivisi nella riga del Calendario o in **Dati evento**. La riconciliazione usa la copia precedente e la data di modifica per campo. Se due modifiche confliggono e il timestamp manca o coincide, ha precedenza il Calendario.
 - In **Documenti**, scegli il modello in **A2**. Spunta **Genera documento** in **C2**. Il trigger periodico del Calendario crea la bozza nella cartella evento, registra il link sotto l’intestazione **Link** e deseleziona la casella. In caso di errore, la nota della casella indica cosa correggere. Lascia **B2** vuota per compilare il modello con i dati disponibili. Per indicazioni aggiuntive, usa una riga per modifica. Esempi: `Ora in: 10:30`, `Sostituisci "un gommone zonale" con "due gommoni zonali"`, `Aggiungi: Portare il certificato medico.`
-- Da una scheda, il comando di sincronizzazione apre un dialogo con **Esegui ora**. Dal Calendario il comando opera sulla riga selezionata. Il trigger periodico usa l'account che lo ha installato, con un limite di lavoro per esecuzione.
+- Da una scheda, il comando di sincronizzazione attende il trigger del Calendario e mostra l’esito. Riserva D2:E2 nel foglio Dati evento alla richiesta e alla risposta. Dal Calendario il comando opera sulla riga selezionata. Il trigger periodico usa l'account che lo ha installato, con un limite di lavoro per esecuzione.
 - **Aggiorna scheda evento e cartella** applica anche rinomina e spostamento. Le modifiche periodiche non spostano cartelle.
 - In **Spese**, inserisci un preventivo con numero vuoto. Per un pagamento seleziona una pratica ancora da saldare o **Nuovo pagamento**, compila l'eventuale RIF e spunta **Registra**. Il registro viene elaborato dalla sincronizzazione. Gli errori sono riportati come nota della casella.
 - Gli IMP si compilano in `_CONFIG_IMPEGNI` e, quando necessario, direttamente sull'evento o sulla registrazione. Il registro conserva l'IMP usato per il pagamento. Una pratica ha un solo IMP per il residuo; pagamenti e residui sono riepilogati per evento e IMP.
@@ -51,17 +51,36 @@ function onEdit(e) {
   }
 }
 
-function sincronizzaScheda() { apriComando('sync'); }
+function sincronizzaScheda() {
+  const ui = SpreadsheetApp.getUi();
+  let result;
+  try {
+    const data = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Dati evento');
+    if (!data || !data.getRange('B1').getDisplayValue()) {
+      throw new Error('[SCHEDA_NON_CONFIGURATA] ID evento mancante.');
+    }
+    const request = 'SYNC:' + Utilities.getUuid();
+    data.getRange('D2').setValue(request);
+    SpreadsheetApp.flush();
 
-function apriComando(action) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const data = ss.getSheetByName('Dati evento');
-  const deployment = data && data.getRange('B2').getDisplayValue();
-  if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(deployment || '')) {
-    throw Error('Scheda non configurata. Aprila dal Calendario.');
+    const deadline = Date.now() + 325000;
+    while (Date.now() < deadline) {
+      const [current, response] = data.getRange('D2:E2').getDisplayValues()[0];
+      if (current !== request) {
+        throw new Error('[RICHIESTA_SOSTITUITA] È stata avviata una nuova richiesta.');
+      }
+      if (response.startsWith(request + '\n')) {
+        result = response.slice(request.length + 1);
+        break;
+      }
+      Utilities.sleep(3000);
+    }
+    if (!result) {
+      throw new Error('[SYNC_TIMEOUT] Il Calendario non ha ancora risposto. La richiesta può essere ancora in attesa.');
+    }
+  } catch (error) {
+    result = 'Errore: ' + (error.message || String(error));
   }
-  const link = deployment + '?scheda=' + encodeURIComponent(ss.getId()) + '&amp;azione=' + action;
-  SpreadsheetApp.getUi().showModalDialog(HtmlService.createHtmlOutput(
-    '<p><a target="_blank" rel="noopener" href="' + link + '">Esegui ora</a></p>'), 'Scheda evento');
+  ui.alert('Salva e sincronizza', result, ui.ButtonSet.OK);
 }
 ```
