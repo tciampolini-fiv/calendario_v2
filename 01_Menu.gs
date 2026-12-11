@@ -252,7 +252,6 @@ function apriScheda27() {
       initializeChild27_(ctx, event, knownChild, state);
       delete state.initializing;
     }
-    documentRequest27_(knownChild.getSheetByName('Documenti'));
     saveState27_(id, state);
     publishLinks27_(ctx, event, knownChild, folder, progress27_(knownChild));
   });
@@ -297,8 +296,6 @@ function initializeChild27_(ctx, event, child, state) {
   expenses.getRange('H4').setNumberFormat('@');
   expenses.getRange('K4:L4').setFontColor('#ffffff');
   expenses.getRange('G4').setFormula('=IF(H1="";"";H1)');
-  expenses.getRange('I4').insertCheckboxes();
-  configureExpenseEntry27_(expenses);
   refreshPracticeChoices27_(expenses);
   const defaults = activityConfigForProfileV14_(activityProfileForEventV14_(event));
   const activities = child.getSheetByName('Attività');
@@ -309,10 +306,6 @@ function initializeChild27_(ctx, event, child, state) {
     ]));
     activities.getRange(2, 8, defaults.length, 1).setValues(defaults.map(rule => [rule.note]));
   }
-  configureChildLayout27_(child);
-  child.getSheetByName('Documenti').getRange('A2').setDataValidation(
-    SpreadsheetApp.newDataValidation().requireValueInList(DOCUMENT_TEMPLATES.map(template => template.label))
-      .setAllowInvalid(false).build());
   state.snapshot = CAL27.fields.map(h => encodeField27_(event[h]));
 }
 
@@ -365,60 +358,6 @@ function publishLinks27_(ctx, event, child, folder, progress) {
   setLink27_(ctx.sheet.getRange(event._row, ctx.map.AVANZAMENTO), child.getUrl(), progress);
 }
 
-function configureChildLayout27_(child) {
-  const activities = child.getSheetByName('Attività');
-  const statuses = ['Da fare', 'In attesa', 'Fatto', 'Scaduto'];
-  activities.getRange('E1').setValue('Stato');
-  if (activities.getRange('D1').getDisplayValue() === 'Fatto') {
-    const count = activities.getLastRow() - 1;
-    if (count > 0) {
-      const tasks = activities.getRange(2, 1, count, 5).getValues();
-      activities.getRange(2, 5, count, 1).setValues(tasks.map(([goal, task, , done, status]) => [
-        task ? (done === true ? 'Fatto' : statuses.includes(status) ? status : 'Da fare') : ''
-      ]));
-    }
-    activities.getRange('D:D').clearDataValidations().clearContent();
-    activities.hideColumns(4);
-  }
-  const statusColumn = activities.getRange('E2:E');
-  const existingRule = statusColumn.getCell(1, 1).getDataValidation();
-  if (!existingRule || existingRule.getCriteriaType() !== SpreadsheetApp.DataValidationCriteria.VALUE_IN_LIST ||
-      JSON.stringify(existingRule.getCriteriaValues()[0]) !== JSON.stringify(statuses)) {
-    statusColumn.setDataValidation(SpreadsheetApp.newDataValidation()
-      .requireValueInList(statuses, true).setAllowInvalid(false).build());
-  }
-  const activityRows = activities.getRange(2, 1, activities.getMaxRows() - 1, 8);
-  const rules = activities.getConditionalFormatRules();
-  let changed = false;
-  const updatedRules = rules.map(rule => {
-    const condition = rule.getBooleanCondition();
-    if (!condition || condition.getCriteriaType() !== SpreadsheetApp.BooleanCriteria.CUSTOM_FORMULA) return rule;
-    const [formula] = condition.getCriteriaValues();
-    const [range, extra] = rule.getRanges();
-    if (extra || range.getRow() !== 2) return rule;
-    if (/^=\$A2="/i.test(formula) && range.getColumn() === 1 && range.getNumColumns() === 2) {
-      changed = true;
-      return rule.copy().setRanges([activityRows]).build();
-    }
-    if (/^=\$E2="(FATTO|SCADUTO|IN ATTESA)"$/i.test(formula) &&
-        range.getColumn() === 5 && range.getNumColumns() === 1 && condition.getBackgroundObject()) {
-      changed = true;
-      return rule.copy().setBackground(null).build();
-    }
-    return rule;
-  });
-  if (changed) activities.setConditionalFormatRules(updatedRules);
-  child.getSheetByName('Partecipanti').getRange('E2:E').setDataValidation(
-    SpreadsheetApp.newDataValidation().requireValueInList(['Atleta', 'Tecnico', 'Altro', 'Aggregato'], true)
-      .setAllowInvalid(true).build());
-  configureExpenseEntry27_(child.getSheetByName('Spese'));
-}
-
-function configureExpenseEntry27_(sheet) {
-  sheet.getRange('F4').setNumberFormat('d mmm yyyy');
-  sheet.getRange('B4').setNote('Preventivo: lascia vuoto. Pagamento: scegli una pratica aperta o Nuovo pagamento.');
-}
-
 function practiceRows27_(sheet) {
   if (sheet.getLastRow() < 8) return [];
   return sheet.getRange(8, 1, sheet.getLastRow() - 7, 10).getValues();
@@ -465,7 +404,6 @@ function registra27_(child, id) {
     // The local first practice row carries the template formulas and relative references.
     if (row !== 8) sheet.getRange('D8:I8').copyTo(sheet.getRange(row, 4, 1, 6));
     sheet.getRange(row, 1, 1, 3).setValues([[num, description, quote ? amount : '']]);
-    sheet.getRange(row, 8).insertCheckboxes();
     sheet.getRange(row, 10).setNumberFormat('@').setValue(imp);
   }
   if (!quote && !previous) {
@@ -531,7 +469,6 @@ function syncEvent27_(ctx, event, mapping, relocate, fileTime) {
     if (expenses.getRange('H1').getDisplayValue() !== String(event.IMPEGNO || '')) {
       expenses.getRange('H1').setValue(event.IMPEGNO || '');
     }
-    if (relocate) configureChildLayout27_(child);
     const request = expenses.getRange('I4');
     if (request.getValue() === true) {
       try {
@@ -739,22 +676,11 @@ function eseguiDaScheda27(childId) {
 }
 
 function documentRequest27_(sheet) {
-  if (!sheet) return null;
-  const header = sheet.getRange('C1');
-  const label = header.getDisplayValue();
-  if (label && label !== 'Genera documento') return null;
+  if (!sheet || sheet.getRange('C1').getDisplayValue() !== 'Genera documento') return null;
   const request = sheet.getRange('C2');
-  const value = request.getValue();
   const rule = request.getDataValidation();
-  if (!rule || rule.getCriteriaType() !== SpreadsheetApp.DataValidationCriteria.CHECKBOX) {
-    if (value !== '' && typeof value !== 'boolean') return null;
-    request.insertCheckboxes().setValue(value === true).setHorizontalAlignment('center');
-  }
-  if (!label) {
-    sheet.getRange('B1').copyTo(header, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
-    header.setValue('Genera documento');
-  }
-  return request;
+  return rule && rule.getCriteriaType() === SpreadsheetApp.DataValidationCriteria.CHECKBOX
+    ? request : null;
 }
 
 function processDocumentRequest27_(event, child, state, sheet, request) {
@@ -765,7 +691,7 @@ function processDocumentRequest27_(event, child, state, sheet, request) {
     note = 'Generazione non riuscita. ' + error.message;
     console.error(event['ID EVENTO'] + ': ' + error.message);
   }
-  request.insertCheckboxes().setValue(false).setNote(note);
+  request.uncheck().setNote(note);
   SpreadsheetApp.flush();
 }
 
