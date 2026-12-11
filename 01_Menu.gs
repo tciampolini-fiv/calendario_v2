@@ -289,13 +289,9 @@ function initializeChild27_(ctx, event, child, state) {
   ledger.hideSheet();
   const expenses = child.getSheetByName('Spese');
   expenses.getRange('K1').setValue(id);
-  expenses.getRange('H1').setNumberFormat('@').setValue(event.IMPEGNO || '');
+  expenses.getRange('H1').setValue(event.IMPEGNO || '');
   const formulas = master.getSheetByName('Modello · Spese').getRange('D8:I8').getFormulas()[0];
   expenses.getRange('D8:I8').setValues([formulas.map((formula, i) => formula || (i === 4 ? false : ''))]);
-  expenses.getRange('J7').setValue('IMP pratica');
-  expenses.getRange('H4').setNumberFormat('@');
-  expenses.getRange('K4:L4').setFontColor('#ffffff');
-  expenses.getRange('G4').setFormula('=IF(H1="";"";H1)');
   refreshPracticeChoices27_(expenses);
   const defaults = activityConfigForProfileV14_(activityProfileForEventV14_(event));
   const activities = child.getSheetByName('Attività');
@@ -404,7 +400,7 @@ function registra27_(child, id) {
     // The local first practice row carries the template formulas and relative references.
     if (row !== 8) sheet.getRange('D8:I8').copyTo(sheet.getRange(row, 4, 1, 6));
     sheet.getRange(row, 1, 1, 3).setValues([[num, description, quote ? amount : '']]);
-    sheet.getRange(row, 10).setNumberFormat('@').setValue(imp);
+    sheet.getRange(row, 10).setValue(imp);
   }
   if (!quote && !previous) {
     ledger.getRange(ledger.getLastRow() + 1, 7, 1, 2).setNumberFormat('@');
@@ -413,7 +409,6 @@ function registra27_(child, id) {
   sheet.getRange('I4').uncheck();
   sheet.getRange('A4:F4').clearContent();
   sheet.getRange('H4').clearContent();
-  sheet.getRange('G4').setFormula('=IF(H1="";"";H1)');
   sheet.getRange('K4:L4').clearContent();
   SpreadsheetApp.flush();
   refreshPracticeChoices27_(sheet);
