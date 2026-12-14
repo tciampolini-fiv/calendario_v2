@@ -154,19 +154,42 @@ function calendarImp27_(ctx, event, state, mapping) {
   }
 }
 
+function eventSubfolder27_(parent, name) {
+  const match = singleMatch27_(parent.getFoldersByName(name), name);
+  if (match) return match;
+
+  // Riusa una cartella esistente con lo stesso nome, anche se cambia il maiuscolo.
+  const folders = parent.getFolders();
+  const matches = [];
+  while (folders.hasNext()) {
+    const folder = folders.next();
+    if (folder.getName().trim().toUpperCase() === name.toUpperCase()) matches.push(folder);
+  }
+  if (matches.length > 1) throw Error('Più cartelle corrispondono a ' + name + '.');
+  return matches[0] || parent.createFolder(name);
+}
+
 function parentFolder27_(event) {
-  const destination = resolveWorkFolderDestination_(event);
+  const type = normalize_(String(event.TIPO || '')).toUpperCase();
+  let category = 'ALTRO';
+  if (/^(ALLENAMENTO|STAGE)( |$)/.test(type)) {
+    category = 'ALLENAMENTI';
+  } else if (/(^| )REGAT[AE]( |$)/.test(type)) {
+    category = 'REGATE';
+  } else if (type === 'FOIL ACADEMY') {
+    category = 'FOIL ACADEMY';
+  } else if (type === 'TEST FISICI') {
+    category = 'TEST FISICI';
+  } else if (/^(RIUNION[EI]|MISSION[EI])(\s|\/|$)/.test(type)) {
+    category = 'RIUNIONE/MISSIONE';
+  }
   const root = DriveApp.getFolderById(CAL27.root);
-  const names = {
-    [EVENT_DRIVE.TRAINING_RACES]: 'Allenamenti e regate',
-    [EVENT_DRIVE.TESTS]: 'Test fisici',
-    [EVENT_DRIVE.MISSIONS]: 'Riunioni e missioni',
-    [EVENT_DRIVE.FOIL_ACADEMY]: 'Foil Academy'
-  };
-  const branch = names[destination.folderId];
-  const parent = branch ? getOrCreateFolderByNameV2_(root, branch) : root;
-  return destination.classSubfolder
-    ? getOrCreateFolderByNameV2_(parent, destination.classSubfolder) : parent;
+  const events = eventSubfolder27_(root, 'EVENTI');
+  const parent = eventSubfolder27_(events, category);
+  if (category !== 'ALLENAMENTI' && category !== 'REGATE') return parent;
+
+  const className = String(event.CLASSE || '').trim().replace(/\s+/g, ' ');
+  return eventSubfolder27_(parent, className || 'SENZA CLASSE');
 }
 
 function singleMatch27_(iterator, label) {
