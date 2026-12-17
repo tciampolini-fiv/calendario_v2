@@ -435,6 +435,7 @@ function registra27_(child, id) {
   sheet.getRange('K4:L4').clearContent();
   SpreadsheetApp.flush();
   refreshPracticeChoices27_(sheet);
+  return (quote ? 'Preventivo' : 'Pagamento') + ' registrato · pratica ' + num;
 }
 
 function expensesSummary27_(child) {
@@ -465,15 +466,20 @@ function syncEvent27_(ctx, event, mapping, relocate, fileTime) {
     return;
   }
   const child = SpreadsheetApp.openById(state.childId);
+  const expenses = child.getSheetByName('Spese');
+  const expenseRequest = expenses?.getRange('I4');
+  const expensePending = expenseRequest?.getValue() === true;
+  if (expenses && expenses.getRange('J4:J5').isBlank()) {
+    expenses.getRange('J4').setFormula("=IF(I4;\"In attesa di registrazione…\";J5&\"\")");
+  }
   const documents = child.getSheetByName('Documenti');
   const documentRequest = documentRequest27_(documents);
   const documentPending = documentRequest?.isChecked() === true;
-  if (fileTime !== undefined && !documentPending && fileTime === state.fileTime &&
+  if (fileTime !== undefined && !documentPending && !expensePending && fileTime === state.fileTime &&
       equalsRows27_(CAL27.fields.map(h => encodeField27_(event[h])), state.snapshot) &&
       commitmentFromRows27_(mapping, event.TIPO, event.CLASSE) === (state.autoImp || '')) return;
 
   const data = child.getSheetByName(CAL27.data);
-  const expenses = child.getSheetByName('Spese');
   try {
     if (data) syncFields27_(ctx, event, data, state);
   } catch (error) {
@@ -493,14 +499,16 @@ function syncEvent27_(ctx, event, mapping, relocate, fileTime) {
     if (expenses.getRange('H1').getDisplayValue() !== String(event.IMPEGNO || '')) {
       expenses.getRange('H1').setValue(event.IMPEGNO || '');
     }
-    const request = expenses.getRange('I4');
-    if (request.getValue() === true) {
+    if (expensePending) {
       try {
-        registra27_(child, id);
-        request.clearNote();
+        const message = registra27_(child, id);
+        expenses.getRange('J5').setValue(message);
+        expenseRequest.setNote(message);
       } catch (error) {
-        request.uncheck().setNote(error.message);
-        throw error;
+        const message = 'Errore [SPESE]: ' + (error.message || String(error));
+        expenses.getRange('J5').setValue(message);
+        expenseRequest.uncheck().setNote(message);
+        console.error(id + ': ' + message);
       }
     }
     SpreadsheetApp.flush();
