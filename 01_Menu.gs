@@ -1,5 +1,7 @@
 const CAL27 = Object.freeze({
   data: 'Dati evento',
+  outside: 'Fuori calendario',
+  outsideTypes: ['Riunioni e varie', 'Acquisto materiale Foil Academy'],
   root: '1F3snYli2-YRyw46_kH-z5xHjQX00cfq6',
   costs: 'Calendario spese',
   ledger: '_PAGAMENTI_2027',
@@ -13,6 +15,7 @@ const CAL27 = Object.freeze({
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Calendario 2027')
     .addItem('Genera cartella e scheda evento', 'apriScheda27')
+    .addItem('Apri registro Fuori calendario', 'apriRegistroFuoriCalendario27')
     .addItem('Aggiorna scheda evento e cartella', 'aggiornaScheda27')
     .addItem('Salva e sincronizza', 'sincronizzaSelezione27')
     .addItem('Attiva comandi immediati nelle schede', 'attivaComandiSchede27')
@@ -58,19 +61,39 @@ function saveState27_(id, state) {
   PropertiesService.getScriptProperties().setProperty(CAL27.key + id, JSON.stringify(state));
 }
 
-function calendarContext27_() {
-  const sheet = sh_(APP.SHEETS.CALENDAR);
+function apriRegistroFuoriCalendario27() {
+  const book = sh_(APP.SHEETS.CALENDAR).getParent();
+  const sheet = withCalendarLock27_(() => {
+    const existing = book.getSheetByName(CAL27.outside);
+    if (existing) return existing;
+    const created = book.insertSheet(CAL27.outside);
+    const headers = ['ID EVENTO', 'DATA INIZIO', 'PRATICA', 'TIPO', 'RESPONSABILE',
+      'STATO', 'IMPEGNO', 'NOTE EVENTO', 'CARTELLA', 'SCHEDA EVENTO', 'SPESE'];
+    created.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+    created.setFrozenRows(1);
+    created.hideColumns(1);
+    created.getRange('B2:B').setNumberFormat('dd/mm/yyyy');
+    created.getRange('G2:G').setNumberFormat('@');
+    created.getRange('D2:D').setDataValidation(SpreadsheetApp.newDataValidation()
+      .requireValueInList(CAL27.outsideTypes, true).setAllowInvalid(false).build());
+    return created;
+  });
+  book.setActiveSheet(sheet);
+}
+
+function calendarContext27_(sheet = sh_(APP.SHEETS.CALENDAR)) {
   const values = sheet.getDataRange().getValues();
   const map = {};
   values[0].forEach((value, i) => { if (value) map[String(value).trim()] = i + 1; });
   map['ALLOGGIO / STRUTTURA'] = map['ALLOGGIO / STRUTTURA'] || map.ALLOGGIO;
+  map.AVANZAMENTO = map.AVANZAMENTO || map['SCHEDA EVENTO'];
   return { sheet, map, values };
 }
 
 function calendarEvent27_(ctx, row, assignId) {
   const values = ctx.values[row - 1];
   if (!values || row < 2 || !(values[ctx.map['DATA INIZIO'] - 1] instanceof Date)) return null;
-  const event = { _row: row };
+  const event = { _row: row, _context: ctx, _outside: ctx.sheet.getName() === CAL27.outside };
   Object.keys(ctx.map).forEach(header => { event[header] = values[ctx.map[header] - 1]; });
   if (assignId && !event['ID EVENTO']) {
     event['ID EVENTO'] = 'E27-' + Utilities.getUuid();
@@ -82,26 +105,34 @@ function calendarEvent27_(ctx, row, assignId) {
 
 function calendarEvents27_(ctx, assignId) {
   const events = new Map();
-  for (let row = 2; row <= ctx.values.length; row++) {
-    const event = calendarEvent27_(ctx, row, assignId);
-    if (!event || !event['ID EVENTO']) continue;
-    const id = String(event['ID EVENTO']);
-    if (events.has(id)) throw Error('ID evento duplicato nel Calendario: ' + id);
-    events.set(id, event);
+  const source = ctx.sheet.getParent().getSheetByName(CAL27.outside);
+  const primary = ctx.sheet.getName() === APP.SHEETS.CALENDAR ? ctx : calendarContext27_();
+  const contexts = source ? [primary, calendarContext27_(source)] : [primary];
+  for (const context of contexts) {
+    for (let row = 2; row <= context.values.length; row++) {
+      const event = calendarEvent27_(context, row, assignId);
+      if (!event || !event['ID EVENTO']) continue;
+      const id = String(event['ID EVENTO']);
+      if (events.has(id)) throw Error('ID evento duplicato nel Calendario: ' + id);
+      events.set(id, event);
+    }
   }
   return events;
 }
 
 function selectedCalendar27_(ctx) {
   const active = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
-  if (active.getName() !== APP.SHEETS.CALENDAR) throw Error('Seleziona una riga di Calendario.');
-  const event = calendarEvent27_(ctx, active.getActiveRange().getRow(), true);
+  if (![APP.SHEETS.CALENDAR, CAL27.outside].includes(active.getName())) throw Error('Seleziona una riga del Calendario o di Fuori calendario.');
+  const event = calendarEvent27_(active.getName() === CAL27.outside ? calendarContext27_(active) : ctx, active.getActiveRange().getRow(), true);
   if (!event) throw Error('Seleziona un evento con data di inizio.');
+  if (event._outside && (!String(event.PRATICA || '').trim() || !CAL27.outsideTypes.includes(event.TIPO))) {
+    throw Error('Compila Pratica e scegli il tipo in Fuori calendario.');
+  }
   return event;
 }
 
 function onEdit(e) {
-  if (!e || !e.range || e.range.getSheet().getName() !== APP.SHEETS.CALENDAR) return;
+  if (!e || !e.range || ![APP.SHEETS.CALENDAR, CAL27.outside].includes(e.range.getSheet().getName())) return;
   const sheet = e.range.getSheet();
   const map = headerMap_(sheet);
   map['ALLOGGIO / STRUTTURA'] = map['ALLOGGIO / STRUTTURA'] || map.ALLOGGIO;
@@ -143,6 +174,7 @@ function resolveCommitmentCode_(type, cls) {
 }
 
 function calendarImp27_(ctx, event, state, mapping) {
+  if (event._outside) return;
   const current = String(event.IMPEGNO || '').trim();
   const suggested = commitmentFromRows27_(mapping, event.TIPO, event.CLASSE);
   const previous = state.autoImp || '';
@@ -173,7 +205,9 @@ function eventSubfolder27_(parent, name) {
 function parentFolder27_(event) {
   const type = normalize_(String(event.TIPO || '')).toUpperCase();
   let category = 'ALTRO';
-  if (/^(ALLENAMENTO|STAGE)( |$)/.test(type)) {
+  if (event._outside) {
+    category = event.TIPO === CAL27.outsideTypes[1] ? 'FOIL ACADEMY' : 'RIUNIONE/MISSIONE';
+  } else if (/^(ALLENAMENTO|STAGE)( |$)/.test(type)) {
     category = 'ALLENAMENTI';
   } else if (/(^| )REGAT[AE]( |$)/.test(type)) {
     category = 'REGATE';
@@ -217,6 +251,7 @@ function setLink27_(range, url, label) {
 }
 
 function namedFolder27_(event) {
+  if (event._outside) return (event.PRATICA + ' - ' + Utilities.formatDate(event['DATA INIZIO'], APP.TZ, 'dd-MM-yyyy')).slice(0, 170);
   const name = buildEventFolderName_(event);
   const title = String(event['NOTE EVENTO'] || '').trim();
   return (title ? title + ' - ' + name : name).slice(0, 170);
@@ -224,8 +259,8 @@ function namedFolder27_(event) {
 
 function apriScheda27() {
   withCalendarLock27_(() => {
-    const ctx = calendarContext27_();
-    const event = selectedCalendar27_(ctx);
+    const event = selectedCalendar27_(calendarContext27_());
+    const ctx = event._context;
     calendarEvents27_(ctx, false);
     const id = String(event['ID EVENTO']);
     const state = state27_(id);
@@ -252,7 +287,7 @@ function apriScheda27() {
     state.folderId = folder.getId();
     saveState27_(id, state);
 
-    const childName = buildEventSheetName_(event);
+    const childName = (event._outside ? 'Scheda pratica - ' + namedFolder27_(event) : buildEventSheetName_(event));
     if (!knownChild) {
       const match = singleMatch27_(folder.getFilesByName(childName), childName);
       if (match) knownChild = SpreadsheetApp.openById(match.getId());
@@ -324,7 +359,7 @@ function initializeChild27_(ctx, event, child, state) {
   const formulas = master.getSheetByName('Modello · Spese').getRange('D8:I8').getFormulas()[0];
   expenses.getRange('D8:I8').setValues([formulas.map((formula, i) => formula || (i === 4 ? false : ''))]);
   refreshPracticeChoices27_(expenses);
-  const defaults = activityConfigForProfileV14_(activityProfileForEventV14_(event));
+  const defaults = event._outside ? [] : activityConfigForProfileV14_(activityProfileForEventV14_(event));
   const activities = child.getSheetByName('Attività');
   const labels = new Map(master.getSheetByName('Modello · Attività').getRange('J2:K').getDisplayValues()
     .map(([source, label]) => [normalize_(source), label.trim()])
@@ -358,7 +393,7 @@ function syncFields27_(ctx, event, data, state) {
     const remote = encodeField27_(rows[i][1]);
     if (rows[i][0] !== h) throw Error('La struttura di Dati evento è stata modificata.');
     if (local === remote) return local;
-    if (state.snapshot && reconcileField27_(local, remote, state.snapshot[i], stamps[h], rows[i][2]) === 'child') {
+    if (ctx.map[h] && state.snapshot && reconcileField27_(local, remote, state.snapshot[i], stamps[h], rows[i][2]) === 'child') {
       ctx.sheet.getRange(event._row, ctx.map[h]).setValue(rows[i][1]);
       event[h] = rows[i][1];
       return remote;
@@ -469,6 +504,7 @@ function expensesSummary27_(child) {
 
 function syncEvent27_(ctx, event, mapping, relocate, fileTime) {
   const id = String(event['ID EVENTO']);
+  ctx = event._context || ctx;
   const state = state27_(id);
   if (!state.childId || state.initializing) {
     calendarImp27_(ctx, event, state, mapping);
@@ -531,7 +567,7 @@ function syncEvent27_(ctx, event, mapping, relocate, fileTime) {
     const updatedName = namedFolder27_(event);
     if (folder.getName() !== updatedName) folder.setName(updatedName);
     const file = DriveApp.getFileById(child.getId());
-    const name = buildEventSheetName_(event);
+    const name = (event._outside ? 'Scheda pratica - ' + namedFolder27_(event) : buildEventSheetName_(event));
     if (file.getName() !== name) file.setName(name);
   }
   if (fileTime !== undefined) state.fileTime = fileTime;
@@ -574,8 +610,8 @@ function syncCosts27_(ctx, events) {
       const [paid, due] = state.costs?.[key] || (state.costs ? [0, 0] : ['', '']);
       const forecast = paid === '' ? '' : Math.round((paid + due) * 100) / 100;
       const variance = initial === '' || forecast === '' ? '' : Math.round((forecast - Number(initial)) * 100) / 100;
-      const row = [id, event['NOTE EVENTO'] || '', event['DATA INIZIO'], event['DATA FINE'] || '',
-        event.TIPO || '', event.CLASSE || '', key, initial, forecast, paid, due, variance,
+      const row = [id, (event._outside ? event.PRATICA : event['NOTE EVENTO']) || '', event['DATA INIZIO'], event['DATA FINE'] || '',
+        event.TIPO || '', (event._outside ? CAL27.outside : event.CLASSE) || '', key, initial, forecast, paid, due, variance,
         state.childId ? 'https://docs.google.com/spreadsheets/d/' + state.childId + '/edit' : '', 'Attivo'];
       if (match) result[match.at] = row;
       else result.push(row);
