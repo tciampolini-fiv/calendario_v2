@@ -125,7 +125,7 @@ function selectedCalendar27_(ctx) {
   if (![APP.SHEETS.CALENDAR, CAL27.outside].includes(active.getName())) throw Error('Seleziona una riga del Calendario o di Fuori calendario.');
   const event = calendarEvent27_(active.getName() === CAL27.outside ? calendarContext27_(active) : ctx, active.getActiveRange().getRow(), true);
   if (!event) throw Error('Seleziona un evento con data di inizio.');
-  if (event._outside && (!String(event.PRATICA || '').trim() || !CAL27.outsideTypes.includes(event.TIPO))) {
+  if (event._outside && (!String(event.PRATICA || '').trim() || !String(event.TIPO || '').trim())) {
     throw Error('Compila Pratica e scegli il tipo in Fuori calendario.');
   }
   return event;
@@ -206,7 +206,8 @@ function parentFolder27_(event) {
   const type = normalize_(String(event.TIPO || '')).toUpperCase();
   let category = 'ALTRO';
   if (event._outside) {
-    category = event.TIPO === CAL27.outsideTypes[1] ? 'FOIL ACADEMY' : 'RIUNIONE/MISSIONE';
+    if (type === normalize_(CAL27.outsideTypes[0])) category = 'RIUNIONE/MISSIONE';
+    if (type === normalize_(CAL27.outsideTypes[1])) category = 'FOIL ACADEMY';
   } else if (/^(ALLENAMENTO|STAGE)( |$)/.test(type)) {
     category = 'ALLENAMENTI';
   } else if (/(^| )REGAT[AE]( |$)/.test(type)) {
