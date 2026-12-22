@@ -13,7 +13,6 @@ const CAL27 = Object.freeze({
 });
 
 function onOpen() {
-  preparaFoglioImpegni27_();
   SpreadsheetApp.getUi().createMenu('Calendario 2027')
     .addItem('Genera cartella e scheda evento', 'apriScheda27')
     .addItem('Aggiorna scheda evento e cartella', 'aggiornaScheda27')
@@ -64,25 +63,6 @@ function saveState27_(id, state) {
 function foglioImpegni27_() {
   const book = sh_(APP.SHEETS.CALENDAR).getParent();
   return book.getSheetByName('Impegni') || book.getSheetByName(APP.SHEETS.COMMITMENT_CONFIG);
-}
-
-function preparaFoglioImpegni27_() {
-  const sheet = foglioImpegni27_();
-  if (!sheet || sheet.getName() === 'Impegni') return;
-  if (sheet.getMaxColumns() < 8) sheet.insertColumnsAfter(sheet.getMaxColumns(), 8 - sheet.getMaxColumns());
-  if (!sheet.getRange('E1:H2').isBlank()) {
-    throw Error('Le colonne E:H del foglio impegni contengono già dati.');
-  }
-  sheet.getRange('E1:H1').setValues([['CARTELLA', 'SCHEDA FUORI CALENDARIO', 'PAGATO', 'DA SALDARE']])
-    .setFontWeight('bold');
-  sheet.getRange('G2:H2').setFormulas([[
-    "=ARRAYFORMULA(IF(C2:C=\"\";\"\";SUMIF('Calendario spese'!G2:G;C2:C;'Calendario spese'!J2:J)))",
-    "=ARRAYFORMULA(IF(C2:C=\"\";\"\";SUMIF('Calendario spese'!G2:G;C2:C;'Calendario spese'!K2:K)))"
-  ]]);
-  sheet.getRange('G2:H').setNumberFormat('€ #,##0.00');
-  sheet.setName('Impegni');
-  const outside = sheet.getParent().getSheetByName(CAL27.outside);
-  if (outside && !outside.isSheetHidden()) outside.hideSheet();
 }
 
 function praticaDaImpegno27_(sheet, row, create) {
