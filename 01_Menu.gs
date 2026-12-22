@@ -15,7 +15,6 @@ const CAL27 = Object.freeze({
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Calendario 2027')
     .addItem('Genera cartella e scheda evento', 'apriScheda27')
-    .addItem('Apri registro Fuori calendario', 'apriRegistroFuoriCalendario27')
     .addItem('Aggiorna scheda evento e cartella', 'aggiornaScheda27')
     .addItem('Salva e sincronizza', 'sincronizzaSelezione27')
     .addItem('Attiva comandi immediati nelle schede', 'attivaComandiSchede27')
@@ -61,26 +60,6 @@ function saveState27_(id, state) {
   PropertiesService.getScriptProperties().setProperty(CAL27.key + id, JSON.stringify(state));
 }
 
-function apriRegistroFuoriCalendario27() {
-  const book = sh_(APP.SHEETS.CALENDAR).getParent();
-  const sheet = withCalendarLock27_(() => {
-    const existing = book.getSheetByName(CAL27.outside);
-    if (existing) return existing;
-    const created = book.insertSheet(CAL27.outside);
-    const headers = ['ID EVENTO', 'DATA INIZIO', 'PRATICA', 'TIPO', 'RESPONSABILE',
-      'STATO', 'IMPEGNO', 'NOTE EVENTO', 'CARTELLA', 'SCHEDA EVENTO', 'SPESE'];
-    created.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
-    created.setFrozenRows(1);
-    created.hideColumns(1);
-    created.getRange('B2:B').setNumberFormat('dd/mm/yyyy');
-    created.getRange('G2:G').setNumberFormat('@');
-    created.getRange('D2:D').setDataValidation(SpreadsheetApp.newDataValidation()
-      .requireValueInList(CAL27.outsideTypes, true).setAllowInvalid(false).build());
-    return created;
-  });
-  book.setActiveSheet(sheet);
-}
-
 function calendarContext27_(sheet = sh_(APP.SHEETS.CALENDAR)) {
   const values = sheet.getDataRange().getValues();
   const map = {};
@@ -92,8 +71,14 @@ function calendarContext27_(sheet = sh_(APP.SHEETS.CALENDAR)) {
 
 function calendarEvent27_(ctx, row, assignId) {
   const values = ctx.values[row - 1];
-  if (!values || row < 2 || !(values[ctx.map['DATA INIZIO'] - 1] instanceof Date)) return null;
-  const event = { _row: row, _context: ctx, _outside: ctx.sheet.getName() === CAL27.outside };
+  if (!values || row < 2) return null;
+  const outside = ctx.sheet.getName() === CAL27.outside;
+  if (outside) {
+    if (!String(values[ctx.map.PRATICA - 1] || '').trim()) return null;
+  } else if (!(values[ctx.map['DATA INIZIO'] - 1] instanceof Date)) {
+    return null;
+  }
+  const event = { _row: row, _context: ctx, _outside: outside };
   Object.keys(ctx.map).forEach(header => { event[header] = values[ctx.map[header] - 1]; });
   if (assignId && !event['ID EVENTO']) {
     event['ID EVENTO'] = 'E27-' + Utilities.getUuid();
@@ -124,7 +109,7 @@ function selectedCalendar27_(ctx) {
   const active = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
   if (![APP.SHEETS.CALENDAR, CAL27.outside].includes(active.getName())) throw Error('Seleziona una riga del Calendario o di Fuori calendario.');
   const event = calendarEvent27_(active.getName() === CAL27.outside ? calendarContext27_(active) : ctx, active.getActiveRange().getRow(), true);
-  if (!event) throw Error('Seleziona un evento con data di inizio.');
+  if (!event) throw Error(active.getName() === CAL27.outside ? 'Inserisci il nome della pratica.' : 'Seleziona un evento con data di inizio.');
   if (event._outside && (!String(event.PRATICA || '').trim() || !String(event.TIPO || '').trim())) {
     throw Error('Compila Pratica e scegli il tipo in Fuori calendario.');
   }
@@ -252,7 +237,11 @@ function setLink27_(range, url, label) {
 }
 
 function namedFolder27_(event) {
-  if (event._outside) return (event.PRATICA + ' - ' + Utilities.formatDate(event['DATA INIZIO'], APP.TZ, 'dd-MM-yyyy')).slice(0, 170);
+  if (event._outside) {
+    const date = event['DATA INIZIO'];
+    const suffix = date instanceof Date ? ' - ' + Utilities.formatDate(date, APP.TZ, 'dd-MM-yyyy') : '';
+    return (String(event.PRATICA).trim() + suffix).slice(0, 170);
+  }
   const name = buildEventFolderName_(event);
   const title = String(event['NOTE EVENTO'] || '').trim();
   return (title ? title + ' - ' + name : name).slice(0, 170);
@@ -279,7 +268,7 @@ function apriScheda27() {
     } else {
       const parent = parentFolder27_(event);
       folder = singleMatch27_(parent.getFoldersByName(name), name);
-      if (!folder && name !== buildEventFolderName_(event)) {
+      if (!folder && !event._outside && name !== buildEventFolderName_(event)) {
         folder = singleMatch27_(parent.getFoldersByName(buildEventFolderName_(event)), buildEventFolderName_(event));
       }
       if (!folder && !templateId) throw Error('Configura prima il modello Scheda evento.');
