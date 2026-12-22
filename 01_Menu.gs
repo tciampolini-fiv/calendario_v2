@@ -13,6 +13,7 @@ const CAL27 = Object.freeze({
 });
 
 function onOpen() {
+  preparaFoglioImpegni27_();
   SpreadsheetApp.getUi().createMenu('Calendario 2027')
     .addItem('Genera cartella e scheda evento', 'apriScheda27')
     .addItem('Aggiorna scheda evento e cartella', 'aggiornaScheda27')
@@ -60,6 +61,58 @@ function saveState27_(id, state) {
   PropertiesService.getScriptProperties().setProperty(CAL27.key + id, JSON.stringify(state));
 }
 
+function foglioImpegni27_() {
+  const book = sh_(APP.SHEETS.CALENDAR).getParent();
+  return book.getSheetByName('Impegni') || book.getSheetByName(APP.SHEETS.COMMITMENT_CONFIG);
+}
+
+function preparaFoglioImpegni27_() {
+  const sheet = foglioImpegni27_();
+  if (!sheet || sheet.getName() === 'Impegni') return;
+  if (sheet.getMaxColumns() < 8) sheet.insertColumnsAfter(sheet.getMaxColumns(), 8 - sheet.getMaxColumns());
+  if (!sheet.getRange('E1:H2').isBlank()) {
+    throw Error('Le colonne E:H del foglio impegni contengono già dati.');
+  }
+  sheet.getRange('E1:H1').setValues([['CARTELLA', 'SCHEDA FUORI CALENDARIO', 'PAGATO', 'DA SALDARE']])
+    .setFontWeight('bold');
+  sheet.getRange('G2:H2').setFormulas([[
+    "=ARRAYFORMULA(IF(C2:C=\"\";\"\";SUMIF('Calendario spese'!G2:G;C2:C;'Calendario spese'!J2:J)))",
+    "=ARRAYFORMULA(IF(C2:C=\"\";\"\";SUMIF('Calendario spese'!G2:G;C2:C;'Calendario spese'!K2:K)))"
+  ]]);
+  sheet.getRange('G2:H').setNumberFormat('€ #,##0.00');
+  sheet.setName('Impegni');
+  const outside = sheet.getParent().getSheetByName(CAL27.outside);
+  if (outside && !outside.isSheetHidden()) outside.hideSheet();
+}
+
+function praticaDaImpegno27_(sheet, row, create) {
+  if (row < 2) throw Error('Seleziona una riga di Impegni.');
+  const [label, cls, commitment] = sheet.getRange(row, 1, 1, 3).getDisplayValues()[0].map(v => v.trim());
+  if (!commitment) throw Error('Inserisci il codice nella colonna IMPEGNO.');
+  const source = sheet.getParent().getSheetByName(CAL27.outside);
+  if (!source) throw Error('Registro tecnico Fuori calendario mancante.');
+  let ctx = calendarContext27_(source);
+  const impColumn = ctx.map.IMPEGNO;
+  if (!impColumn || !ctx.map.PRATICA || !ctx.map.TIPO) throw Error('Intestazioni del registro Fuori calendario mancanti.');
+  const matches = ctx.values.map((values, i) => ({ values, row: i + 1 }))
+    .filter(item => item.row > 1 && String(item.values[impColumn - 1] || '').trim() === commitment);
+  if (matches.length > 1) throw Error('Esistono più pratiche fuori calendario per lo stesso impegno.');
+  let practiceRow = matches[0]?.row;
+  if (!practiceRow && !create) throw Error('Genera prima la scheda per questo impegno.');
+  if (!practiceRow) {
+    const values = Array(source.getLastColumn()).fill('');
+    values[ctx.map.PRATICA - 1] = [label || 'Spese', cls === '*' ? '' : cls, 'IMP ' + commitment].filter(Boolean).join(' · ');
+    values[ctx.map.TIPO - 1] = CAL27.outsideTypes[normalize_(label).includes('FOIL ACADEMY') ? 1 : 0];
+    values[impColumn - 1] = commitment;
+    practiceRow = source.getLastRow() + 1;
+    if (practiceRow > source.getMaxRows()) source.insertRowsAfter(source.getMaxRows(), 100);
+    source.getRange(practiceRow, impColumn).setNumberFormat('@');
+    source.getRange(practiceRow, 1, 1, values.length).setValues([values]);
+    ctx = calendarContext27_(source);
+  }
+  return calendarEvent27_(ctx, practiceRow, true);
+}
+
 function calendarContext27_(sheet = sh_(APP.SHEETS.CALENDAR)) {
   const values = sheet.getDataRange().getValues();
   const map = {};
@@ -105,8 +158,11 @@ function calendarEvents27_(ctx, assignId) {
   return events;
 }
 
-function selectedCalendar27_(ctx) {
+function selectedCalendar27_(ctx, createPractice = false) {
   const active = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  if (active.getSheetId() === foglioImpegni27_()?.getSheetId()) {
+    return praticaDaImpegno27_(active, active.getActiveRange().getRow(), createPractice);
+  }
   if (![APP.SHEETS.CALENDAR, CAL27.outside].includes(active.getName())) throw Error('Seleziona una riga del Calendario o di Fuori calendario.');
   const event = calendarEvent27_(active.getName() === CAL27.outside ? calendarContext27_(active) : ctx, active.getActiveRange().getRow(), true);
   if (!event) throw Error(active.getName() === CAL27.outside ? 'Inserisci il nome della pratica.' : 'Seleziona un evento con data di inizio.');
@@ -155,7 +211,7 @@ function commitmentFromRows27_(rows, type, cls) {
 }
 
 function resolveCommitmentCode_(type, cls) {
-  return commitmentFromRows27_(sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues().slice(1), type, cls);
+  return commitmentFromRows27_(foglioImpegni27_().getDataRange().getDisplayValues().slice(1), type, cls);
 }
 
 function calendarImp27_(ctx, event, state, mapping) {
@@ -249,7 +305,7 @@ function namedFolder27_(event) {
 
 function apriScheda27() {
   withCalendarLock27_(() => {
-    const event = selectedCalendar27_(calendarContext27_());
+    const event = selectedCalendar27_(calendarContext27_(), true);
     const ctx = event._context;
     calendarEvents27_(ctx, false);
     const id = String(event['ID EVENTO']);
@@ -303,6 +359,12 @@ function apriScheda27() {
     }
     saveState27_(id, state);
     publishLinks27_(ctx, event, knownChild, folder, progress27_(knownChild));
+    const active = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+    if (active.getSheetId() === foglioImpegni27_()?.getSheetId()) {
+      const row = active.getActiveRange().getRow();
+      setLink27_(active.getRange(row, 5), folder.getUrl(), 'Apri cartella');
+      setLink27_(active.getRange(row, 6), knownChild.getUrl(), 'Apri scheda');
+    }
     try {
       installaComandiScheda27_(knownChild.getId(), ScriptApp.getProjectTriggers());
     } catch (error) {
@@ -650,7 +712,7 @@ function runSelected27_(relocate) {
     const ctx = calendarContext27_();
     const event = selectedCalendar27_(ctx);
     const events = calendarEvents27_(ctx, true);
-    const mapping = sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues().slice(1);
+    const mapping = foglioImpegni27_().getDataRange().getDisplayValues().slice(1);
     if (relocate && !state27_(event['ID EVENTO']).childId) throw Error('Genera o collega prima la Scheda evento.');
     syncEvent27_(ctx, events.get(String(event['ID EVENTO'])), mapping, relocate);
     syncCosts27_(ctx, events);
@@ -707,7 +769,7 @@ function comandiSchedaOnEdit27(e) {
       const events = calendarEvents27_(ctx, false);
       const event = events.get(id);
       if (!event) throw Error('Evento assente dal Calendario.');
-      const mapping = sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues().slice(1);
+      const mapping = foglioImpegni27_().getDataRange().getDisplayValues().slice(1);
       syncEvent27_(ctx, event, mapping, false);
       syncCosts27_(ctx, events);
     });
@@ -730,7 +792,7 @@ function timerCalendario27() {
   withCalendarLock27_(() => {
     const ctx = calendarContext27_();
     const events = calendarEvents27_(ctx, true);
-    const mapping = sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues().slice(1);
+    const mapping = foglioImpegni27_().getDataRange().getDisplayValues().slice(1);
     const props = PropertiesService.getScriptProperties();
     const entries = [...events];
     const cursor = Number(props.getProperty('cal27:cursor') || 0) % (entries.length || 1);
@@ -800,7 +862,7 @@ function eseguiDaScheda27(childId) {
     const events = calendarEvents27_(ctx, true);
     const event = events.get(id);
     if (!event) throw Error('Evento assente dal Calendario.');
-    const mapping = sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues().slice(1);
+    const mapping = foglioImpegni27_().getDataRange().getDisplayValues().slice(1);
     syncEvent27_(ctx, event, mapping, false);
     syncCosts27_(ctx, events);
     return { message: 'Sincronizzazione completata.' };
