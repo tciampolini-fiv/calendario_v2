@@ -15,6 +15,7 @@ function onOpen() {
     .addItem('Genera cartella e scheda evento', 'apriScheda27')
     .addItem('Aggiorna scheda evento e cartella', 'aggiornaScheda27')
     .addItem('Salva e sincronizza', 'sincronizzaSelezione27')
+    .addItem('Attiva comandi immediati nelle schede', 'attivaComandiSchede27')
     .addSeparator()
     .addItem('Configura modello e sincronizzazione', 'configuraCalendario27')
     .addToUi();
@@ -277,6 +278,13 @@ function apriScheda27() {
     }
     saveState27_(id, state);
     publishLinks27_(ctx, event, knownChild, folder, progress27_(knownChild));
+    try {
+      installaComandiScheda27_(knownChild.getId(), ScriptApp.getProjectTriggers());
+    } catch (error) {
+      console.warn('Comandi immediati: ' + error.message);
+      ctx.sheet.getParent().toast('Comandi immediati non attivati. Resta attiva la sincronizzazione periodica.', 'Scheda evento', 10);
+      return;
+    }
   });
   SpreadsheetApp.getActiveSpreadsheet().toast('Cartella e scheda evento disponibili nella riga del Calendario.');
 }
@@ -318,10 +326,12 @@ function initializeChild27_(ctx, event, child, state) {
   refreshPracticeChoices27_(expenses);
   const defaults = activityConfigForProfileV14_(activityProfileForEventV14_(event));
   const activities = child.getSheetByName('Attività');
-  const labels = { 'Vitto-Alloggio': 'Hotel / Vitto e alloggio', 'Viaggio tecnico': 'Viaggi' };
+  const labels = new Map(master.getSheetByName('Modello · Attività').getRange('J2:K').getDisplayValues()
+    .map(([source, label]) => [normalize_(source), label.trim()])
+    .filter(([source, label]) => source && label));
   if (defaults.length) {
     activities.getRange(2, 1, defaults.length, 3).setValues(defaults.map(rule => [
-      labels[rule.objectiveName] || rule.objectiveName, rule.task, activityTaskDueV14_(event, rule.dueMode, rule.offset)
+      labels.get(normalize_(rule.objectiveName)) || rule.objectiveName, rule.task, activityTaskDueV14_(event, rule.dueMode, rule.offset)
     ]));
     activities.getRange(2, 8, defaults.length, 1).setValues(defaults.map(rule => [rule.note]));
   }
@@ -625,6 +635,70 @@ function runSelected27_(relocate) {
 function aggiornaScheda27() { runSelected27_(true); }
 function sincronizzaSelezione27() { runSelected27_(false); }
 
+function installaComandiScheda27_(childId, triggers) {
+  if (triggers.some(trigger => trigger.getHandlerFunction() === 'comandiSchedaOnEdit27' &&
+      trigger.getTriggerSourceId() === childId)) return;
+  triggers.push(ScriptApp.newTrigger('comandiSchedaOnEdit27').forSpreadsheet(childId).onEdit().create());
+}
+
+function attivaComandiSchede27() {
+  const triggers = ScriptApp.getProjectTriggers();
+  const ctx = calendarContext27_();
+  let active = 0;
+  const errors = [];
+  for (const [id, event] of calendarEvents27_(ctx, false)) {
+    const state = state27_(id);
+    if (!state.childId || state.initializing) continue;
+    try {
+      installaComandiScheda27_(state.childId, triggers);
+      active++;
+    } catch (error) {
+      errors.push('Riga ' + event._row + ': ' + (error.message || String(error)));
+    }
+  }
+  SpreadsheetApp.getUi().alert('Comandi immediati attivi su ' + active + ' schede.' +
+    (errors.length ? '\n\nSchede con sincronizzazione periodica:\n' + errors.join('\n') : ''));
+}
+
+function comandiSchedaOnEdit27(e) {
+  if (!e?.range || e.value !== 'TRUE') return;
+  const range = e.range;
+  const tab = range.getSheet();
+  const expense = tab.getName() === 'Spese' && range.getA1Notation() === 'I4';
+  const document = tab.getName() === 'Documenti' && range.getA1Notation() === 'C2';
+  if (!expense && !document) return;
+
+  try {
+    withCalendarLock27_(() => {
+      if (range.getValue() !== true) return;
+      const child = e.source;
+      const id = child.getSheetByName(CAL27.data)?.getRange('B1').getDisplayValue();
+      const state = id && state27_(id);
+      if (!state || state.childId !== child.getId() || state.initializing) {
+        throw Error('Scheda non collegata al Calendario 2027.');
+      }
+      const ctx = calendarContext27_();
+      const events = calendarEvents27_(ctx, false);
+      const event = events.get(id);
+      if (!event) throw Error('Evento assente dal Calendario.');
+      const mapping = sh_(APP.SHEETS.COMMITMENT_CONFIG).getDataRange().getDisplayValues().slice(1);
+      syncEvent27_(ctx, event, mapping, false);
+      syncCosts27_(ctx, events);
+    });
+  } catch (error) {
+    // Se il timer ha già concluso l'operazione, conserva il suo esito.
+    if (range.getValue() !== true) return;
+    const message = 'Errore [COMANDO_SCHEDA]: ' + (error.message || String(error));
+    if (expense) {
+      tab.getRange('J5').setValue(message);
+      range.uncheck().setNote(message);
+    } else {
+      finishDocumentRequest27_(tab, range, message);
+    }
+    console.error(message);
+  }
+}
+
 function timerCalendario27() {
   const start = Date.now();
   withCalendarLock27_(() => {
@@ -716,14 +790,16 @@ function documentRequest27_(sheet) {
 }
 
 function finishDocumentRequest27_(sheet, request, message) {
-  sheet.getRange('D2').setValue(message);
+  const status = sheet.getRange('D2');
+  (status.getFormula() ? sheet.getRange('E2') : status).setValue(message);
   request.uncheck().setNote(message);
   SpreadsheetApp.flush();
 }
 
 function processDocumentRequest27_(event, child, state, sheet, request) {
   sheet.getRange('D1').setValue('Esito generazione');
-  sheet.getRange('D2').setValue('Generazione in corso…');
+  const status = sheet.getRange('D2');
+  if (!status.getFormula()) status.setValue('Generazione in corso…');
   SpreadsheetApp.flush();
 
   let message;
